@@ -94,7 +94,7 @@ class IngestionService:
 # ── Full ingestion run (scheduled refresh / admin) ───────────────────────────
 # One function both the sync API path and the background path share. The
 # scheduled GitHub Actions workflow triggers it in background mode because
-# fetching 20 portals can exceed the free-tier proxy timeout.
+# fetching every portal can exceed the free-tier proxy timeout.
 
 INGEST_STATUS: dict = {"state": "idle"}
 
@@ -120,7 +120,8 @@ def ingest_all(companies: list[str] | None = None, tier: str = "all", force: boo
 
     todo = list(companies) if companies is not None else companies_by_tier(tier)
     status = INGEST_STATUS
-    status.update(state="running", done=0, total=len(todo), error=None, skipped_paid=[])
+    status.update(state="running", done=0, total=len(todo), error=None,
+                  results=[], failed=[], empty=[], skipped_paid=[])
 
     db = SessionLocal()
     try:
@@ -148,15 +149,21 @@ def ingest_all(companies: list[str] | None = None, tier: str = "all", force: boo
                 raw = run_scraper_for_company(company)
                 jobs = [JobCreate(**data) for data in raw]
                 inserted, updated = svc.ingest(company, jobs)
-                results.append({"company": company, "inserted": inserted,
+                results.append({"company": company, "found": len(jobs), "inserted": inserted,
                                 "updated": updated, "error": None})
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Ingest failed for %s", company)
                 db.rollback()
-                results.append({"company": company, "inserted": 0, "updated": 0,
+                results.append({"company": company, "found": 0, "inserted": 0, "updated": 0,
                                 "error": str(exc)[:200]})
             status["done"] = len(results)
             status["results"] = results
+
+        # Name the sources that gave nothing, so a dead board can't go unnoticed.
+        status["failed"] = [r["company"] for r in results if r["error"]]
+        status["empty"] = [r["company"] for r in results if not r["error"] and not r["found"]]
+        if status["failed"] or status["empty"]:
+            logger.warning("Refresh gaps — failed: %s; empty: %s", status["failed"], status["empty"])
 
         # Record a ledger row only for a productive paid run, so the weekly guard
         # throttles real runs but a failed/empty paid attempt can be retried.

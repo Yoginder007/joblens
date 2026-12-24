@@ -7,6 +7,7 @@ from app.domains.ingestion.scrapers import (
     extract_job_id_from_url,
     extract_skills,
     is_valid_job_url,
+    run_scraper_for_company,
     strip_html,
 )
 
@@ -77,13 +78,13 @@ def test_available_portals_shape():
     names = {p["company"] for p in portals}
     # Core portals are represented, including the Indian live boards.
     assert {"CRED", "Amazon", "Okta", "Adzuna"} <= names
-    assert {"PhonePe", "Paytm", "Meesho", "Razorpay", "Groww"} <= names
+    assert {"Paytm", "Meesho", "Razorpay", "Groww"} <= names
     razorpay = next(p for p in portals if p["company"] == "Razorpay")
     assert razorpay["live"] is True
     assert razorpay["careers_url"].startswith("http")
     # Every portal carries a UI group bucket.
     assert {p["group"] for p in portals} <= {"india", "global", "aggregator"}
-    assert next(p for p in portals if p["company"] == "PhonePe")["group"] == "india"
+    assert next(p for p in portals if p["company"] == "Paytm")["group"] == "india"
 
 
 def test_extract_experience_years_prefers_context_max():
@@ -192,3 +193,53 @@ def test_clip_description_cuts_on_a_word_boundary():
     assert clip_description("short", "none") == "short"
     clipped = clip_description("word " * 5000, "none")
     assert len(clipped) <= _MAX_DESCRIPTION and clipped.endswith("word…")
+
+
+def test_missing_board_raises_instead_of_looking_empty(monkeypatch):
+    from app.domains.ingestion import scrapers
+
+    monkeypatch.setattr(scrapers.httpx, "get", lambda *a, **k: _Resp({}, 404))
+    for company in ("Groww", "CRED", "Amazon"):
+        with pytest.raises(scrapers.SourceError, match="HTTP 404"):
+            run_scraper_for_company(company)
+
+
+@pytest.mark.parametrize("status, kept", [(200, True), (403, True), (429, True), (404, False), (410, False)])
+def test_link_check_only_drops_postings_that_are_gone(monkeypatch, status, kept):
+    from app.domains.ingestion import scrapers
+
+    monkeypatch.setattr(scrapers, "_live_checks_enabled", lambda: True)
+    monkeypatch.setattr(scrapers.httpx, "head", lambda *a, **k: _Resp({}, status))
+    monkeypatch.setattr(scrapers.httpx, "get", lambda *a, **k: _Resp({}, status))
+    assert is_valid_job_url("https://example.com/job?gh_jid=8805655002") is kept
+
+
+def test_link_check_keeps_job_when_site_times_out(monkeypatch):
+    from app.domains.ingestion import scrapers
+
+    def timeout(*a, **k):
+        raise scrapers.httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(scrapers, "_live_checks_enabled", lambda: True)
+    monkeypatch.setattr(scrapers.httpx, "head", timeout)
+    assert is_valid_job_url("https://example.com/job?gh_jid=8805655002") is True
+
+
+def test_amazon_survives_one_failing_city(monkeypatch):
+    from app.domains.ingestion import scrapers
+
+    def get(url, params=None, **k):
+        if params["city"] == "Pune":
+            return _Resp({}, 500)
+        return _Resp({"jobs": [{
+            "id_icims": f"10{len(params['city'])}", "title": "Software Development Engineer",
+            "description": "Build services.", "basic_qualifications": "3+ years of experience in Java",
+            "preferred_qualifications": "Kafka", "posted_date": "December 24, 2025",
+            "job_path": f"/en/jobs/10{len(params['city'])}/sde", "normalized_location": "Bengaluru, IND",
+        }]})
+
+    monkeypatch.setattr(scrapers.httpx, "get", get)
+    jobs = run_scraper_for_company("Amazon")
+    assert jobs and "3+ years of experience in Java" in jobs[0]["description"]
+    assert jobs[0]["required_experience_years"] == 3
+    assert jobs[0]["posted_date"].year == 2025

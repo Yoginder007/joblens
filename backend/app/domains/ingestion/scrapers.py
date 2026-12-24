@@ -61,19 +61,16 @@ INDIA_LOCATIONS = [
 # (verified live boards probed 2026-07).
 CAREER_PAGES: dict[str, dict[str, Any]] = {
     # ── Indian companies with live public ATS boards ──
-    "PhonePe":        {"ats": "greenhouse", "url": "https://boards.greenhouse.io/phonepe",  "careers_url": "https://www.phonepe.com/careers/", "group": "india"},
     "Paytm":          {"ats": "lever",      "url": "https://jobs.lever.co/paytm",           "careers_url": "https://jobs.lever.co/paytm", "group": "india"},
     "Meesho":         {"ats": "lever",      "url": "https://jobs.lever.co/meesho",          "careers_url": "https://careers.meesho.com/", "group": "india"},
     "Razorpay":       {"ats": "greenhouse", "url": "https://boards.greenhouse.io/razorpaysoftwareprivatelimited", "careers_url": "https://razorpay.com/jobs/", "group": "india"},
     "CRED":           {"ats": "lever",      "url": "https://jobs.lever.co/cred",            "careers_url": "https://careers.cred.club/", "group": "india"},
-    "Dream11":        {"ats": "lever",      "url": "https://jobs.lever.co/dreamsports",     "careers_url": "https://www.dreamsports.group/careers/", "group": "india"},
     "Groww":          {"ats": "greenhouse", "url": "https://boards.greenhouse.io/groww",    "careers_url": "https://groww.in/careers", "group": "india"},
     "InMobi":         {"ats": "greenhouse", "url": "https://boards.greenhouse.io/inmobi",   "careers_url": "https://www.inmobi.com/company/careers", "group": "india"},
     "Hevo Data":      {"ats": "lever",      "url": "https://jobs.lever.co/hevodata",        "careers_url": "https://hevodata.com/careers/", "group": "india"},
     "HackerRank":     {"ats": "greenhouse", "url": "https://boards.greenhouse.io/hackerrank", "careers_url": "https://www.hackerrank.com/careers", "group": "india"},
     "Fi (epiFi)":     {"ats": "lever",      "url": "https://jobs.lever.co/epifi",           "careers_url": "https://fi.money/careers", "group": "india"},
     "slice":          {"ats": "greenhouse", "url": "https://boards.greenhouse.io/slice",    "careers_url": "https://www.sliceit.com/careers", "group": "india"},
-    "Postman":        {"ats": "greenhouse", "url": "https://boards.greenhouse.io/postman",  "careers_url": "https://www.postman.com/company/careers/", "group": "india"},
     # ── Global MNCs with India engineering (India-filtered live boards) ──
     "Amazon":         {"ats": "amazon",     "url": "https://www.amazon.jobs",               "careers_url": "https://www.amazon.jobs/en/", "group": "global"},
     "MongoDB":        {"ats": "greenhouse", "url": "https://boards.greenhouse.io/mongodb",  "careers_url": "https://www.mongodb.com/careers", "group": "global", "locations": INDIA_LOCATIONS},
@@ -85,13 +82,33 @@ CAREER_PAGES: dict[str, dict[str, Any]] = {
     "Datadog":        {"ats": "greenhouse", "url": "https://boards.greenhouse.io/datadog",  "careers_url": "https://careers.datadoghq.com/", "group": "global", "locations": INDIA_LOCATIONS},
     "Coinbase":       {"ats": "greenhouse", "url": "https://boards.greenhouse.io/coinbase", "careers_url": "https://www.coinbase.com/careers", "group": "global", "locations": INDIA_LOCATIONS},
     "Stripe":         {"ats": "greenhouse", "url": "https://boards.greenhouse.io/stripe",    "careers_url": "https://stripe.com/jobs", "group": "global"},
-    "Databricks":     {"ats": "greenhouse", "url": "https://boards.greenhouse.io/databricks", "careers_url": "https://www.databricks.com/company/careers", "group": "global"},
+    "Databricks":     {"ats": "greenhouse", "url": "https://boards.greenhouse.io/databricks", "careers_url": "https://www.databricks.com/company/careers", "group": "global", "locations": INDIA_LOCATIONS},
     "Airbnb":         {"ats": "greenhouse", "url": "https://boards.greenhouse.io/airbnb",     "careers_url": "https://careers.airbnb.com/", "group": "global"},
     # ── Aggregators (cross-company; real redirect URLs) ──
     "Adzuna":         {"ats": "adzuna",     "url": "",  "careers_url": "https://www.adzuna.in/", "group": "aggregator"},
     "LinkedIn":       {"ats": "apify_linkedin", "url": "", "careers_url": "https://www.linkedin.com/jobs/", "group": "aggregator"},
     "Indeed":         {"ats": "apify_indeed",   "url": "", "careers_url": "https://www.indeed.com/", "group": "aggregator"},
 }
+
+class SourceError(RuntimeError):
+    """A source could not be read (moved, blocked, timed out). Raised so a refresh
+    can report it — returning [] would look the same as "no openings today".
+    Messages never include request URLs: some carry API keys."""
+
+
+# Large boards send their whole catalogue, descriptions included, in one response.
+_BOARD_TIMEOUT_S = 45.0
+
+
+def _get_json(source: str, url: str, timeout: float = _BOARD_TIMEOUT_S, **kwargs: Any) -> Any:
+    try:
+        r = httpx.get(url, timeout=timeout, **kwargs)
+    except httpx.HTTPError as exc:
+        raise SourceError(f"{source}: {type(exc).__name__}") from None
+    if r.status_code != 200:
+        raise SourceError(f"{source}: HTTP {r.status_code}")
+    return r.json()
+
 
 # ── Pure helpers (no network) ───────────────────────────────────────────────
 
@@ -199,23 +216,27 @@ def _live_checks_enabled() -> bool:
 
 
 def is_valid_job_url(url: str) -> bool:
-    """True if ``url`` points at a specific posting (and, when live checks are
-    enabled, actually resolves). Career-root pages with no posting id are rejected."""
+    """True if ``url`` points at a specific posting that isn't known to be gone.
+
+    The board has just listed the job, so only a clear "not found" (404/410) drops
+    it. Career sites often answer servers with 403/429 or time out; treating that
+    as "dead" would silently remove every job of a company that blocks bots.
+    """
     if not url or extract_job_id_from_url(url) is None:
         return False
     if not _live_checks_enabled():
         return True
     try:
-        resp = httpx.head(url, timeout=6.0, follow_redirects=True)
-        if resp.status_code in (403, 405):
-            resp = httpx.get(url, timeout=6.0, follow_redirects=True)
-        if resp.status_code >= 400:
-            logger.warning("Dropping dead job URL (%s): %s", resp.status_code, url)
-            return False
+        status = httpx.head(url, timeout=6.0, follow_redirects=True).status_code
+        if status in (404, 410):  # some sites reject HEAD only — confirm with GET
+            status = httpx.get(url, timeout=6.0, follow_redirects=True).status_code
+    except httpx.HTTPError as exc:
+        logger.info("Could not verify %s (%s); keeping it", url, type(exc).__name__)
         return True
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("URL verification failed, dropping %s: %s", url, exc)
+    if status in (404, 410):
+        logger.warning("Dropping dead job URL (%s): %s", status, url)
         return False
+    return True
 
 
 # Source-reported schedule/commitment strings → our job_type vocabulary.
@@ -272,33 +293,29 @@ def _greenhouse(company: str, career_url: str) -> list[dict[str, Any]]:
     token = extract_board_token(career_url)
     if not token:
         return []
+    data = _get_json(
+        company, f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
+        params={"content": "true"},
+    )
     out: list[dict[str, Any]] = []
-    try:
-        r = httpx.get(
-            f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
-            params={"content": "true"}, timeout=12.0,
-        )
-        if r.status_code == 200:
-            # No slice here: the cap is applied AFTER the per-portal location
-            # allowlist (run_scraper_for_company), so India roles deep in a
-            # global board aren't cut off before filtering.
-            for job in r.json().get("jobs", []):
-                job_url = job.get("absolute_url")
-                job_id = str(job.get("id")) or extract_job_id_from_url(job_url or "")
-                desc = strip_html(job.get("content") or "")
-                out.append({
-                    "title": job.get("title"),
-                    "company": company,
-                    "description": clip_description(desc, "See full posting for details."),
-                    "technical_skills": extract_skills(desc),
-                    "required_experience_years": extract_experience_years(desc),
-                    "location": (job.get("location") or {}).get("name", "Remote"),
-                    "job_url": job_url,
-                    "source_id": f"GH-{token}-{job_id}",
-                    "posted_date": parse_posted_date(job.get("first_published")),
-                })
-    except Exception as exc:  # noqa: BLE001
-        logger.error("Greenhouse error for %s: %s", company, exc)
+    # No slice here: the cap is applied AFTER the per-portal location allowlist
+    # (run_scraper_for_company), so India roles deep in a global board aren't cut
+    # off before filtering.
+    for job in data.get("jobs", []):
+        job_url = job.get("absolute_url")
+        job_id = str(job.get("id")) or extract_job_id_from_url(job_url or "")
+        desc = strip_html(job.get("content") or "")
+        out.append({
+            "title": job.get("title"),
+            "company": company,
+            "description": clip_description(desc, "See full posting for details."),
+            "technical_skills": extract_skills(desc),
+            "required_experience_years": extract_experience_years(desc),
+            "location": (job.get("location") or {}).get("name", "Remote"),
+            "job_url": job_url,
+            "source_id": f"GH-{token}-{job_id}",
+            "posted_date": parse_posted_date(job.get("first_published")),
+        })
     return out
 
 
@@ -321,28 +338,24 @@ def _lever(company: str, career_url: str) -> list[dict[str, Any]]:
     if not token:
         return []
     out: list[dict[str, Any]] = []
-    try:
-        r = httpx.get(f"https://api.lever.co/v0/postings/{token}?mode=json", timeout=12.0)
-        if r.status_code == 200:
-            for job in r.json():  # cap applied post-filter in run_scraper_for_company
-                job_url = job.get("hostedUrl")
-                job_id = job.get("id") or extract_job_id_from_url(job_url or "")
-                desc, full = _lever_text(job)
-                commitment = ((job.get("categories") or {}).get("commitment") or "").lower()
-                out.append({
-                    "title": job.get("text"),
-                    "company": company,
-                    "description": clip_description(full, "See full posting for details."),
-                    "technical_skills": extract_skills(desc),
-                    "required_experience_years": extract_experience_years(desc),
-                    "location": (job.get("categories") or {}).get("location", "Remote"),
-                    "job_type": _map_job_type(commitment),
-                    "job_url": job_url,
-                    "source_id": f"LV-{token}-{job_id}",
-                    "posted_date": parse_posted_date(job.get("createdAt")),
-                })
-    except Exception as exc:  # noqa: BLE001
-        logger.error("Lever error for %s: %s", company, exc)
+    # Cap applied post-filter in run_scraper_for_company.
+    for job in _get_json(company, f"https://api.lever.co/v0/postings/{token}?mode=json"):
+        job_url = job.get("hostedUrl")
+        job_id = job.get("id") or extract_job_id_from_url(job_url or "")
+        desc, full = _lever_text(job)
+        commitment = ((job.get("categories") or {}).get("commitment") or "").lower()
+        out.append({
+            "title": job.get("text"),
+            "company": company,
+            "description": clip_description(full, "See full posting for details."),
+            "technical_skills": extract_skills(desc),
+            "required_experience_years": extract_experience_years(desc),
+            "location": (job.get("categories") or {}).get("location", "Remote"),
+            "job_type": _map_job_type(commitment),
+            "job_url": job_url,
+            "source_id": f"LV-{token}-{job_id}",
+            "posted_date": parse_posted_date(job.get("createdAt")),
+        })
     return out
 
 
@@ -359,9 +372,11 @@ def _amazon(company: str, career_url: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     per_city = max(10, _MAX_PER_SOURCE // len(_INDIA_CITIES))
-    try:
-        for city in _INDIA_CITIES:
-            r = httpx.get(
+    failures: list[SourceError] = []
+    for city in _INDIA_CITIES:
+        try:
+            data = _get_json(
+                company,
                 "https://www.amazon.jobs/en/search.json",
                 params={
                     "result_limit": per_city, "sort": "recent",
@@ -370,35 +385,38 @@ def _amazon(company: str, career_url: str) -> list[dict[str, Any]]:
                 },
                 timeout=12.0,
             )
-            if r.status_code != 200:
+        except SourceError as exc:  # one city failing shouldn't lose the rest
+            failures.append(exc)
+            continue
+        for job in data.get("jobs", []):
+            jid = str(job.get("id_icims") or job.get("id") or "")
+            if not jid or jid in seen:
                 continue
-            for job in r.json().get("jobs", []):
-                jid = str(job.get("id_icims") or job.get("id") or "")
-                if not jid or jid in seen:
-                    continue
-                seen.add(jid)
-                desc = strip_html(job.get("description") or "")
-                quals = strip_html(job.get("basic_qualifications") or "")
-                preferred = strip_html(job.get("preferred_qualifications") or "")
-                full = "\n\n".join(filter(None, (
-                    desc,
-                    quals and f"Basic qualifications\n{quals}",
-                    preferred and f"Preferred qualifications\n{preferred}",
-                )))
-                out.append({
-                    "title": (job.get("title") or "").strip(),
-                    "company": company,
-                    "description": clip_description(full, "Amazon role."),
-                    "technical_skills": extract_skills(desc + " " + quals),
-                    "required_experience_years": extract_experience_years(quals),
-                    "location": job.get("normalized_location", f"{city}, India"),
-                    "job_type": _map_job_type(job.get("job_schedule_type")),
-                    "job_url": f"https://www.amazon.jobs{job.get('job_path', '')}",
-                    "source_id": f"AMZ-{jid}",
-                    "posted_date": parse_posted_date(job.get("posted_date")),
-                })
-    except Exception as exc:  # noqa: BLE001
-        logger.error("Amazon error for %s: %s", company, exc)
+            seen.add(jid)
+            desc = strip_html(job.get("description") or "")
+            quals = strip_html(job.get("basic_qualifications") or "")
+            preferred = strip_html(job.get("preferred_qualifications") or "")
+            full = "\n\n".join(filter(None, (
+                desc,
+                quals and f"Basic qualifications\n{quals}",
+                preferred and f"Preferred qualifications\n{preferred}",
+            )))
+            out.append({
+                "title": (job.get("title") or "").strip(),
+                "company": company,
+                "description": clip_description(full, "Amazon role."),
+                "technical_skills": extract_skills(desc + " " + quals),
+                "required_experience_years": extract_experience_years(quals),
+                "location": job.get("normalized_location", f"{city}, India"),
+                "job_type": _map_job_type(job.get("job_schedule_type")),
+                "job_url": f"https://www.amazon.jobs{job.get('job_path', '')}",
+                "source_id": f"AMZ-{jid}",
+                "posted_date": parse_posted_date(job.get("posted_date")),
+            })
+    if failures:
+        logger.warning("Amazon: %d of %d city queries failed", len(failures), len(_INDIA_CITIES))
+        if not out:
+            raise failures[0]
     return out[:_MAX_PER_SOURCE]
 
 
@@ -412,13 +430,11 @@ def _adzuna_page(settings, page: int, per_page: int, extra: dict[str, str]) -> l
         "content-type": "application/json",
         **extra,
     }
-    r = httpx.get(
-        f"https://api.adzuna.com/v1/api/jobs/{settings.ADZUNA_COUNTRY}/search/{page}",
+    data = _get_json(
+        "Adzuna", f"https://api.adzuna.com/v1/api/jobs/{settings.ADZUNA_COUNTRY}/search/{page}",
         params=params, timeout=12.0,
     )
-    if r.status_code != 200:
-        return []
-    return r.json().get("results", [])
+    return data.get("results", [])
 
 
 def _adzuna_map(job: dict) -> dict[str, Any]:
@@ -459,19 +475,20 @@ def _adzuna(company: str, career_url: str) -> list[dict[str, Any]]:
             seen.add(sid)
             out.append(_adzuna_map(job))
 
-    try:
-        # 1. Broad software-engineering sweep.
-        for page in range(1, (_MAX_PER_SOURCE // per_page) + 1):
-            results = _adzuna_page(settings, page, per_page, {"what": "software engineer"})
-            collect(results)
-            if len(results) < per_page:
-                break
-        # 2. Company-targeted queries — reaches Indian employers whose own ATS
-        #    has no public API. Their postings surface via Adzuna's redirects.
-        for target in settings.adzuna_target_companies:
+    # 1. Broad software-engineering sweep. A failure here means Adzuna itself is
+    #    unreachable, so it propagates and gets reported.
+    for page in range(1, (_MAX_PER_SOURCE // per_page) + 1):
+        results = _adzuna_page(settings, page, per_page, {"what": "software engineer"})
+        collect(results)
+        if len(results) < per_page:
+            break
+    # 2. Company-targeted queries — reaches Indian employers whose own ATS has no
+    #    public API. Their postings surface via Adzuna's redirects.
+    for target in settings.adzuna_target_companies:
+        try:
             collect(_adzuna_page(settings, 1, 25, {"company": target, "what": "engineer"}))
-    except Exception as exc:  # noqa: BLE001
-        logger.error("Adzuna error: %s", exc)
+        except SourceError as exc:
+            logger.warning("Adzuna query for %s failed: %s", target, exc)
     return out
 
 
@@ -503,8 +520,7 @@ def _apify_default_input(settings) -> dict:
 
 
 def _run_apify_actor(actor_id: str, run_input: dict) -> list[dict]:
-    """Run an actor synchronously and return its dataset items. Network/actor
-    errors yield [] so one bad source never breaks the whole ingest run."""
+    """Run an actor synchronously and return its dataset items."""
     settings = get_settings()
     try:
         r = httpx.post(
@@ -513,14 +529,13 @@ def _run_apify_actor(actor_id: str, run_input: dict) -> list[dict]:
             json=run_input,
             timeout=120.0,
         )
-        if r.status_code >= 400:
-            logger.error("Apify actor %s failed (%s): %s", actor_id, r.status_code, r.text[:200])
-            return []
-        data = r.json()
-        return data if isinstance(data, list) else data.get("items", [])
-    except Exception as exc:  # noqa: BLE001
-        logger.error("Apify actor %s error: %s", actor_id, exc)
-        return []
+    except httpx.HTTPError as exc:
+        raise SourceError(f"Apify {actor_id}: {type(exc).__name__}") from None
+    if r.status_code >= 400:
+        logger.error("Apify actor %s failed (%s): %s", actor_id, r.status_code, r.text[:200])
+        raise SourceError(f"Apify {actor_id}: HTTP {r.status_code}")
+    data = r.json()
+    return data if isinstance(data, list) else data.get("items", [])
 
 
 # Publish-date fields across the LinkedIn/Indeed actors, most precise first.
@@ -684,8 +699,11 @@ def run_scraper_for_company(company_name: str) -> list[dict[str, Any]]:
     # id; only the per-company ATS fetchers must yield a specific-posting URL.
     require_real_url = cfg["ats"] not in _AGGREGATOR_ATS
     allowed = cfg.get("locations")
+    cap = _MAX_PER_AGGREGATOR if cfg["ats"] in _AGGREGATOR_ATS else _MAX_PER_SOURCE
     out: list[dict[str, Any]] = []
     for job in fetch(company_name, cfg.get("url", "")):
+        if len(out) >= cap:  # stop early: every further job costs a link check
+            break
         if allowed:
             loc = (job.get("location") or "").lower()
             if not any(tok in loc for tok in allowed):
@@ -693,8 +711,7 @@ def run_scraper_for_company(company_name: str) -> list[dict[str, Any]]:
         normalized = _normalize(company_name, job, require_real_url=require_real_url)
         if normalized:
             out.append(normalized)
-    cap = _MAX_PER_AGGREGATOR if cfg["ats"] in _AGGREGATOR_ATS else _MAX_PER_SOURCE
-    return out[:cap]
+    return out
 
 
 def available_portals() -> list[dict[str, Any]]:

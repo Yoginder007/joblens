@@ -91,3 +91,20 @@ def test_paid_scrape_weekly_guard():
     # force=True bypasses the guard (actors are token-disabled in tests → 0 jobs).
     out2 = ingest_all(tier="paid", force=True)
     assert out2["skipped_paid"] == []
+
+
+def test_ingest_names_failed_and_empty_sources(monkeypatch):
+    from app.domains.ingestion import scrapers
+    from app.domains.ingestion.service import INGEST_STATUS, ingest_all
+
+    def fake(company):
+        if company == "Groww":
+            raise scrapers.SourceError("Groww: HTTP 404")
+        return []
+
+    monkeypatch.setattr(scrapers, "run_scraper_for_company", fake)
+    out = ingest_all(companies=["Groww", "CRED"])
+    assert INGEST_STATUS["state"] == "done"
+    assert INGEST_STATUS["failed"] == ["Groww"]
+    assert INGEST_STATUS["empty"] == ["CRED"]
+    assert out["results"][0]["error"] == "Groww: HTTP 404"

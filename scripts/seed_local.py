@@ -22,7 +22,7 @@ os.environ.setdefault("UPLOAD_DIR", "./uploads")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
 from app.core.database import SessionLocal, init_db  # noqa: E402
-from app.domains.ingestion.scrapers import companies_by_tier, run_scraper_for_company  # noqa: E402
+from app.domains.ingestion.scrapers import SourceError, companies_by_tier, run_scraper_for_company  # noqa: E402
 from app.domains.ingestion.service import IngestionService  # noqa: E402
 from app.domains.jobs.schemas import JobCreate  # noqa: E402
 
@@ -41,9 +41,13 @@ def main() -> None:
         svc = IngestionService(db)
         total_i = total_u = 0
         for company in companies:
-            raw = run_scraper_for_company(company)
+            try:
+                raw = run_scraper_for_company(company)
+            except SourceError as exc:
+                print(f"  {company:18s} unavailable ({exc})")
+                continue
             if not raw:
-                print(f"  {company:18s} no postings (live API empty/unavailable)")
+                print(f"  {company:18s} no postings right now")
                 continue
             jobs = [JobCreate(**data) for data in raw]
             inserted, updated = svc.ingest(company, jobs)

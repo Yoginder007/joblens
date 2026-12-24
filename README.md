@@ -57,8 +57,8 @@
   DevOps/SRE, ML/AI, …); non-engineering postings from company boards are
   dropped at the door. Metadata stays honest — `job_type`/`industry` are only
   set when the source reports them, never fabricated.
-- **India-focused, multi-source ingestion, cost-tiered.** 11 live Indian ATS
-  boards (Paytm, PhonePe, Meesho, Razorpay, Dream11, Groww, InMobi, …) +
+- **India-focused, multi-source ingestion, cost-tiered.** Live Indian ATS
+  boards (Paytm, Meesho, Razorpay, CRED, Groww, InMobi, …) +
   India-filtered global MNC boards (Okta, MongoDB, Twilio, Elastic, GitLab, …)
   via per-portal location allowlists, plus the Adzuna aggregator with
   company-targeted queries for no-API employers (Flipkart, Swiggy, Zomato, …)

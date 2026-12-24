@@ -50,7 +50,7 @@ def ingest_portals(payload: IngestRequest, background: BackgroundTasks):
     """Fetch + upsert jobs for the selected companies (all configured if empty).
 
     ``background=true`` schedules the run and returns immediately (a full
-    20-portal fetch can exceed the free-tier proxy timeout) — poll
+    refresh can exceed the free-tier proxy timeout) — poll
     ``GET /api/ingest/status``. Otherwise runs synchronously and returns
     per-company results. Each company's jobs are stored with
     ``source = company`` so the UI can group by portal.

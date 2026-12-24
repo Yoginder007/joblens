@@ -90,7 +90,8 @@ class Settings(BaseSettings):
     # via Adzuna company-targeted queries instead (comma-separated).
     ADZUNA_TARGET_COMPANIES: str = (
         "Flipkart,Myntra,Swiggy,Zomato,Zepto,Ola,Paytm,Lenskart,Nykaa,"
-        "Zoho,Freshworks,ShareChat,Urban Company,BigBasket"
+        "Zoho,Freshworks,ShareChat,Urban Company,BigBasket,"
+        "PhonePe,Postman,Dream11"
     )
 
     @property

@@ -61,6 +61,15 @@ jobs:
             -X POST "$API/api/maintenance/backfill-roles" \
             -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}"
 
+      - uses: actions/checkout@v4
+        if: always()
+
+      - name: Report sources that failed or returned nothing
+        if: always()
+        run: |
+          curl -sf "$API/api/ingest/status" \
+            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" | python3 scripts/report_sources.py
+
   scrape-paid:
     name: Weekly Apify (paid) scrape
     # Serialize after refresh on manual dispatch. The API's weekly guard skips
@@ -96,6 +105,15 @@ jobs:
             [ "$state" = "failed" ] && exit 1
           done
           echo "timed out waiting for ingest" && exit 1
+
+      - uses: actions/checkout@v4
+        if: always()
+
+      - name: Report sources that failed or returned nothing
+        if: always()
+        run: |
+          curl -sf "$API/api/ingest/status" \
+            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" | python3 scripts/report_sources.py
 
   daily-alerts:
     name: Run daily alert subscriptions

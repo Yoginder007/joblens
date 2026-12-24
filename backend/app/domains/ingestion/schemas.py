@@ -40,6 +40,7 @@ class IngestRequest(BaseModel):
 
 class IngestResult(BaseModel):
     company: str
+    found: int = 0  # postings the source returned (0 with no error = empty source)
     inserted: int
     updated: int
     error: str | None = None
