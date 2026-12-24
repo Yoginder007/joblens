@@ -137,3 +137,58 @@ def test_parse_posted_date(raw, expected):
 
     parsed = parse_posted_date(raw)
     assert (parsed.isoformat() if parsed else None) == expected
+
+
+class _Resp:
+    def __init__(self, payload, status_code=200):
+        self._payload, self.status_code = payload, status_code
+
+    def json(self):
+        return self._payload
+
+
+def test_strip_html_keeps_lists_readable_and_decodes_double_escapes():
+    raw = "&lt;p&gt;About&amp;nbsp;you&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;li&gt;Go&lt;/li&gt;&lt;/ul&gt;"
+    assert strip_html(raw) == "About you\n\n• Python\n• Go"
+
+
+def test_greenhouse_keeps_the_whole_description(monkeypatch):
+    from app.domains.ingestion import scrapers
+
+    body = "<p>" + "Intro text. " * 300 + "</p><p>Requirements: Kubernetes</p>"
+    monkeypatch.setattr(scrapers.httpx, "get", lambda *a, **k: _Resp({"jobs": [{
+        "id": 1, "title": "SRE", "content": body, "first_published": "2026-09-16T09:11:57-04:00",
+        "absolute_url": "https://boards.greenhouse.io/acme/jobs/1",
+        "location": {"name": "Pune, India"},
+    }]}))
+    job = scrapers._greenhouse("Acme", "https://boards.greenhouse.io/acme")[0]
+    assert job["description"].endswith("Requirements: Kubernetes")
+    assert job["posted_date"].date().isoformat() == "2026-09-16"
+
+
+def test_lever_reads_requirements_from_lists(monkeypatch):
+    from app.domains.ingestion import scrapers
+
+    monkeypatch.setattr(scrapers.httpx, "get", lambda *a, **k: _Resp([{
+        "id": "abc", "text": "Backend Engineer", "createdAt": 1757916149833,
+        "descriptionPlain": "Join our payments team.",
+        "lists": [{"text": "What you will need",
+                   "content": "<li>4+ years of experience with Java</li><li>Kafka</li>"}],
+        "additionalPlain": "Our data team loves Python.",
+        "hostedUrl": "https://jobs.lever.co/acme/abc", "categories": {"location": "Bengaluru"},
+    }]))
+    job = scrapers._lever("Acme", "https://jobs.lever.co/acme")[0]
+    assert {"Java", "Kafka"} <= set(job["technical_skills"])
+    assert "Python" not in job["technical_skills"]  # boilerplate isn't a requirement
+    assert job["required_experience_years"] == 4
+    assert "What you will need" in job["description"]
+    assert job["description"].endswith("Our data team loves Python.")
+
+
+def test_clip_description_cuts_on_a_word_boundary():
+    from app.domains.ingestion.scrapers import _MAX_DESCRIPTION, clip_description
+
+    assert clip_description("", "none") == "none"
+    assert clip_description("short", "none") == "short"
+    clipped = clip_description("word " * 5000, "none")
+    assert len(clipped) <= _MAX_DESCRIPTION and clipped.endswith("word…")

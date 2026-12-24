@@ -96,11 +96,30 @@ CAREER_PAGES: dict[str, dict[str, Any]] = {
 # ── Pure helpers (no network) ───────────────────────────────────────────────
 
 def strip_html(text: str) -> str:
+    """HTML (or entity-escaped HTML, as Greenhouse sends it) → readable text."""
     text = html.unescape(text or "")
-    text = re.sub(r"<br\s*/?>", "\n", text)
-    text = re.sub(r"</p>", "\n", text)
+    text = re.sub(r"<li[^>]*>\s*", "\n• ", text)
+    text = re.sub(r"<br\s*/?>|</(?:p|div|h[1-6]|ul|ol)>", "\n", text)
     text = re.sub(r"<[^>]+>", "", text)
+    # Escaped HTML carries doubly-escaped entities (&amp;nbsp;) — decode the rest.
+    text = html.unescape(text).replace("\xa0", " ")
+    text = re.sub(r"[ \t]+\n", "\n", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+# Long enough for a full posting; only guards against runaway pages. Match scores
+# don't depend on it: skills are read from the full text before clipping and the
+# embedding uses the opening of the description only.
+_MAX_DESCRIPTION = 12_000
+
+
+def clip_description(text: str, fallback: str) -> str:
+    """Full description, cut on a word boundary with an ellipsis if oversized."""
+    if not text:
+        return fallback
+    if len(text) <= _MAX_DESCRIPTION:
+        return text
+    return text[:_MAX_DESCRIPTION - 1].rsplit(None, 1)[0] + "…"
 
 
 def extract_experience_years(text: str) -> int:
@@ -270,7 +289,7 @@ def _greenhouse(company: str, career_url: str) -> list[dict[str, Any]]:
                 out.append({
                     "title": job.get("title"),
                     "company": company,
-                    "description": desc[:1500] or "See full posting for details.",
+                    "description": clip_description(desc, "See full posting for details."),
                     "technical_skills": extract_skills(desc),
                     "required_experience_years": extract_experience_years(desc),
                     "location": (job.get("location") or {}).get("name", "Remote"),
@@ -281,6 +300,20 @@ def _greenhouse(company: str, career_url: str) -> list[dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001
         logger.error("Greenhouse error for %s: %s", company, exc)
     return out
+
+
+def _lever_text(job: dict[str, Any]) -> tuple[str, str]:
+    """(role text, full text). Lever keeps responsibilities and requirements in a
+    separate ``lists`` field, so the description alone misses the skills asked
+    for. The closing "additional" section is company boilerplate: shown to the
+    reader but not used for skill extraction."""
+    parts = [strip_html(job.get("descriptionPlain") or job.get("description") or "")]
+    for section in job.get("lists") or []:
+        body = strip_html(section.get("content") or "")
+        parts.append(f"{strip_html(section.get('text') or '')}\n{body}".strip())
+    role = "\n\n".join(p for p in parts if p)
+    closing = strip_html(job.get("additionalPlain") or job.get("additional") or "")
+    return role, "\n\n".join(p for p in (role, closing) if p)
 
 
 def _lever(company: str, career_url: str) -> list[dict[str, Any]]:
@@ -294,12 +327,12 @@ def _lever(company: str, career_url: str) -> list[dict[str, Any]]:
             for job in r.json():  # cap applied post-filter in run_scraper_for_company
                 job_url = job.get("hostedUrl")
                 job_id = job.get("id") or extract_job_id_from_url(job_url or "")
-                desc = strip_html(job.get("descriptionPlain") or job.get("description") or "")
+                desc, full = _lever_text(job)
                 commitment = ((job.get("categories") or {}).get("commitment") or "").lower()
                 out.append({
                     "title": job.get("text"),
                     "company": company,
-                    "description": desc[:1500] or "See full posting for details.",
+                    "description": clip_description(full, "See full posting for details."),
                     "technical_skills": extract_skills(desc),
                     "required_experience_years": extract_experience_years(desc),
                     "location": (job.get("categories") or {}).get("location", "Remote"),
@@ -346,10 +379,16 @@ def _amazon(company: str, career_url: str) -> list[dict[str, Any]]:
                 seen.add(jid)
                 desc = strip_html(job.get("description") or "")
                 quals = strip_html(job.get("basic_qualifications") or "")
+                preferred = strip_html(job.get("preferred_qualifications") or "")
+                full = "\n\n".join(filter(None, (
+                    desc,
+                    quals and f"Basic qualifications\n{quals}",
+                    preferred and f"Preferred qualifications\n{preferred}",
+                )))
                 out.append({
                     "title": (job.get("title") or "").strip(),
                     "company": company,
-                    "description": (desc or "Amazon role.")[:1500],
+                    "description": clip_description(full, "Amazon role."),
                     "technical_skills": extract_skills(desc + " " + quals),
                     "required_experience_years": extract_experience_years(quals),
                     "location": job.get("normalized_location", f"{city}, India"),
@@ -387,7 +426,7 @@ def _adzuna_map(job: dict) -> dict[str, Any]:
     return {
         "title": (job.get("title") or "").strip(),
         "company": (job.get("company") or {}).get("display_name") or "Unknown",
-        "description": (desc or "See full posting.")[:1500],
+        "description": clip_description(desc, "See full posting."),
         "technical_skills": extract_skills(desc),
         "required_experience_years": extract_experience_years(desc),
         "location": (job.get("location") or {}).get("display_name") or "India",
@@ -515,7 +554,7 @@ def _apify_map(item: dict, source_prefix: str) -> dict[str, Any] | None:
     return {
         "title": str(title).strip(),
         "company": str(company or "Unknown").strip(),
-        "description": (desc or "See full posting for details.")[:1500],
+        "description": clip_description(desc, "See full posting for details."),
         "technical_skills": extract_skills(desc),
         "required_experience_years": extract_experience_years(desc),
         "location": str(location),
