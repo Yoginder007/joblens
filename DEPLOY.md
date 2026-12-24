@@ -125,6 +125,14 @@ Trigger manually (header `X-API-Key: <SCRAPER_API_KEY>`):
 > Scheduled workflows in a **public** repo are auto-disabled after **60 days with
 > no commits**. Push anything (or re-enable them in the Actions tab) to reset it.
 
+**Get told when refreshes stop.** A switched-off workflow can't report itself, so
+let something outside GitHub watch it: in UptimeRobot (or cron-job.org with failure
+emails on) add a monitor for `https://<your-api>.onrender.com/api/health/catalogue`,
+once or twice a day. It returns `503` when nothing was refreshed for two days.
+
+After each refresh the workflow also lists its sources: one that can't be read
+**fails the run** (GitHub emails you), one with no matching jobs shows a warning.
+
 ## Troubleshooting
 
 | Symptom | Fix |

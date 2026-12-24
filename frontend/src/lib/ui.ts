@@ -54,6 +54,14 @@ export function jobDateLabel(job: { posted_date: string | null; scraped_at: stri
   return added ? `Added ${added}` : null;
 }
 
+/** "Updated today", or a stale flag once the daily refresh has missed two days. */
+export function refreshLabel(iso: string | null): { text: string; stale: boolean } | null {
+  const ago = daysAgo(iso);
+  if (!iso || !ago) return null;
+  const stale = Date.now() - new Date(iso).getTime() > 2 * 86_400_000;
+  return { text: stale ? `Last updated ${ago} — some jobs may be closed` : `Updated ${ago}`, stale };
+}
+
 /** Human freshness label from an ISO date ("today", "3d ago", "2mo ago"). */
 export function daysAgo(iso: string | null | undefined): string | null {
   if (!iso) return null;

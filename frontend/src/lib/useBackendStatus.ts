@@ -30,6 +30,7 @@ const DOWN_RETRY_MS = 15_000;
 let status: BackendStatus = "checking";
 let startedAt = 0;
 let started = false;
+let lastRefreshedAt: string | null = null; // from the health payload
 const listeners = new Set<() => void>();
 
 function setStatus(next: BackendStatus) {
@@ -44,7 +45,10 @@ async function ping(): Promise<boolean> {
       cache: "no-store",
       signal: AbortSignal.timeout(5_000),
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const body = await res.json().catch(() => null);
+    lastRefreshedAt = body?.last_refreshed_at ?? null;
+    return true;
   } catch {
     return false;
   }
@@ -90,4 +94,12 @@ const getServerSnapshot = (): BackendStatus => "checking";
 export function useBackendStatus(): { status: BackendStatus; sinceMs: number } {
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   return { status: current, sinceMs: startedAt };
+}
+
+const getRefreshed = () => lastRefreshedAt;
+const getServerRefreshed = () => null;
+
+/** When the job catalogue was last refreshed (ISO), or null while unknown. */
+export function useLastRefreshed(): string | null {
+  return useSyncExternalStore(subscribe, getRefreshed, getServerRefreshed);
 }

@@ -149,7 +149,7 @@ Postgres concern only.
   scrapers/URL parsing, auth, config, the Gemini embedding provider + LLM
   parser (HTTP mocked), and the maintenance endpoints — run with
   `EMBEDDING_PROVIDER=deterministic` so no network or model download is
-  needed (93 tests).
+  needed.
 - **Frontend:** `npm run lint` + `npm run build` (type-checks the whole tree).
 - **CI:** GitHub Actions provisions a pgvector Postgres service and runs
   migrations + tests against the **real** database path.

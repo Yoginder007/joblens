@@ -24,9 +24,10 @@ import {
 
 import { setSession, patchSession, getToken } from "@/lib/session";
 import { useAuth } from "@/lib/useAuth";
-import { useBackendStatus } from "@/lib/useBackendStatus";
+import { useBackendStatus, useLastRefreshed } from "@/lib/useBackendStatus";
 import BackendWakingScreen from "@/components/BackendWakingScreen";
 import { fadeUp, swap } from "@/lib/motion";
+import { refreshLabel } from "@/lib/ui";
 
 // Off the initial-paint critical path: the results dashboard (with its job-card
 // grid + alerts) is only needed after the match runs, and the auth modal only
@@ -61,6 +62,7 @@ export default function Home() {
   // Free-tier cold starts: swap the tab content for an animated waking screen
   // until /api/health answers; data fetches retry independently (lib/api.ts).
   const { status: backendStatus, sinceMs: backendSince } = useBackendStatus();
+  const refreshed = refreshLabel(useLastRefreshed());
   const backendBlocked = backendStatus === "waking" || backendStatus === "down";
 
   const filtersRef = useRef<SearchFilters>({});
@@ -335,6 +337,11 @@ export default function Home() {
                         <AnimatedNumber value={browseJobCount} />
                         <span className="text-muted-foreground font-normal">live roles</span>
                       </span>
+                      {refreshed && (
+                        <span className={`text-sm ${refreshed.stale ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}>
+                          {refreshed.text}
+                        </span>
+                      )}
                     </motion.div>
                   )}
                 </Hero>

@@ -18,7 +18,7 @@
 
 ## Screenshots
 
-**Browse — LinkedIn-style split view over 675+ live software roles**
+**Browse — LinkedIn-style split view over live software roles**
 
 ![Browse view: job list with sticky detail pane](docs/screenshots/browse.png)
 

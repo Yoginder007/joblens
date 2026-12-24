@@ -108,3 +108,33 @@ def test_ingest_names_failed_and_empty_sources(monkeypatch):
     assert INGEST_STATUS["failed"] == ["Groww"]
     assert INGEST_STATUS["empty"] == ["CRED"]
     assert out["results"][0]["error"] == "Groww: HTTP 404"
+
+
+def test_catalogue_check_turns_503_when_refresh_stops(client):
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.database import SessionLocal
+    from app.domains.jobs.models import Job
+
+    assert client.get("/api/health/catalogue").status_code == 503  # nothing loaded yet
+
+    now = datetime.now(timezone.utc)
+    db = SessionLocal()
+    try:
+        job = Job(title="SRE", company="Acme", description="x", source="Acme",
+                  source_id="H-1", last_seen_at=now - timedelta(hours=20))
+        db.add(job)
+        db.commit()
+        ok = client.get("/api/health/catalogue")
+        assert (ok.status_code, ok.json()["status"]) == (200, "fresh")
+        assert client.head("/api/health/catalogue").status_code == 200
+        assert client.get("/api/health").json()["last_refreshed_at"]
+
+        job.last_seen_at = now - timedelta(days=3)
+        db.commit()
+        stale = client.get("/api/health/catalogue")
+        assert (stale.status_code, stale.json()["status"]) == (503, "stale")
+    finally:
+        db.delete(job)
+        db.commit()
+        db.close()

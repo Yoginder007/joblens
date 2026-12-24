@@ -164,7 +164,8 @@ Trigger fetch + upsert. Body: `{ companies?, tier?, force?, background? }`. With
 `companies` empty, `tier` selects the cost tier — `"free"` (ATS /
 Adzuna), `"paid"` (Apify LinkedIn/Indeed, weekly-guarded), or `"all"`. `force`
 overrides the weekly paid-scrape guard; `background: true` runs it as a task
-(poll `GET /api/ingest/status`).
+(poll `GET /api/ingest/status`, which also names the sources that `failed` or came
+back `empty`).
 
 ### Scheduled ops  (`X-API-Key`)
 Driven by the GitHub Actions cron: `POST /api/maintenance/stale` (deactivate jobs
@@ -177,4 +178,8 @@ switch — background; poll `GET /api/reembed/status`).
 ## Health
 
 ### `GET /api/health`
-`{ status, service, version, database, active_jobs, candidates, ready_resumes }`.
+`{ status, service, version, database, active_jobs, candidates, ready_resumes, last_refreshed_at }`.
+
+### `GET /api/health/catalogue`
+`{ status, last_refreshed_at }` — `200` while jobs are being refreshed, `503` once
+the last refresh is over two days old. Point an uptime monitor at it.
