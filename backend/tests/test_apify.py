@@ -91,6 +91,6 @@ def test_companies_by_tier_splits_free_and_paid():
     # Only the Apify portals are paid.
     assert paid == {"LinkedIn", "Indeed"}
     assert not (paid & free)
-    # Free tier keeps the ATS boards + Adzuna + curated.
-    assert {"Adzuna", "Postman", "Goldman Sachs"} <= free
+    # Free tier keeps the ATS boards + Adzuna.
+    assert {"Adzuna", "CRED", "Okta"} <= free
     assert allc == free | paid

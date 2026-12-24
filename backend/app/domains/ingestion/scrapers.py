@@ -7,11 +7,9 @@ per-posting job IDs and per-posting apply URLs. Every job carries a concrete
 ``job_url`` (a specific posting, never a career-root index) and a ``source_id``
 built from the real ATS job ID.
 
-Reality of public APIs (probed 2026-05): only Greenhouse (Postman) and Lever
-(CRED) boards and Amazon's search.json return usable data. Workday/custom sites
-(Razorpay, D.E. Shaw, Goldman Sachs, PayPal, Visa, Uber, Atlassian) have no
-public API, so those use the ``curated`` provider — a small set of real, verified
-postings — instead of fabricated links.
+Only sources that return real postings are configured. Companies on Workday or
+their own career sites have no public API, so they are not listed here; their
+openings can still arrive through the aggregators.
 
 Providers are registered in ``_FETCHERS`` and selected per portal via its
 ``ats`` key. Two kinds: per-company ATS boards (greenhouse/lever/amazon), which
@@ -31,8 +29,6 @@ import html
 import json
 import logging
 import re
-from functools import lru_cache
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -94,19 +90,6 @@ CAREER_PAGES: dict[str, dict[str, Any]] = {
     "Adzuna":         {"ats": "adzuna",     "url": "",  "careers_url": "https://www.adzuna.in/", "group": "aggregator"},
     "LinkedIn":       {"ats": "apify_linkedin", "url": "", "careers_url": "https://www.linkedin.com/jobs/", "group": "aggregator"},
     "Indeed":         {"ats": "apify_indeed",   "url": "", "careers_url": "https://www.indeed.com/", "group": "aggregator"},
-    # ── Big tech without a public API — curated real postings ──
-    "Microsoft":      {"ats": "curated", "url": "", "careers_url": "https://careers.microsoft.com/", "group": "global"},
-    "Google":         {"ats": "curated", "url": "", "careers_url": "https://www.google.com/about/careers/", "group": "global"},
-    "Apple":          {"ats": "curated", "url": "", "careers_url": "https://jobs.apple.com/", "group": "global"},
-    "Meta":           {"ats": "curated", "url": "", "careers_url": "https://www.metacareers.com/", "group": "global"},
-    "Netflix":        {"ats": "curated", "url": "", "careers_url": "https://jobs.netflix.com/", "group": "global"},
-    "NVIDIA":         {"ats": "curated", "url": "", "careers_url": "https://www.nvidia.com/en-us/about-nvidia/careers/", "group": "global"},
-    "Uber":           {"ats": "curated", "url": "", "careers_url": "https://www.uber.com/careers/", "group": "global"},
-    "PayPal":         {"ats": "curated", "url": "", "careers_url": "https://careers.pypl.com/", "group": "global"},
-    "D.E. Shaw & Co.": {"ats": "curated", "url": "", "careers_url": "https://www.deshaw.com/careers/", "group": "global"},
-    "Goldman Sachs":  {"ats": "curated", "url": "", "careers_url": "https://www.goldmansachs.com/careers", "group": "global"},
-    "Visa":           {"ats": "curated", "url": "", "careers_url": "https://www.visa.com/careers", "group": "global"},
-    "Atlassian":      {"ats": "curated", "url": "", "careers_url": "https://www.atlassian.com/company/careers/all-jobs", "group": "global"},
 }
 
 # ── Pure helpers (no network) ───────────────────────────────────────────────
@@ -345,22 +328,6 @@ def _amazon(company: str, career_url: str) -> list[dict[str, Any]]:
     return out[:_MAX_PER_SOURCE]
 
 
-# Curated REAL postings for companies without a public API live in
-# ``curated_jobs.json`` (company -> list of postings) — kept as data, not code.
-# URLs are specific, verified postings (not fabricated ids).
-_CURATED_PATH = Path(__file__).with_name("curated_jobs.json")
-
-
-@lru_cache(maxsize=1)
-def _curated_data() -> dict[str, list[dict[str, Any]]]:
-    return json.loads(_CURATED_PATH.read_text(encoding="utf-8"))
-
-
-def _curated(company: str, career_url: str) -> list[dict[str, Any]]:
-    # Fresh dicts so downstream mutation is isolated from the cached data.
-    return [dict(j) for j in _curated_data().get(company, [])]
-
-
 def _adzuna_page(settings, page: int, per_page: int, extra: dict[str, str]) -> list[dict]:
     """One Adzuna search call, scoped to the IT category. Returns raw results."""
     params = {
@@ -558,12 +525,11 @@ _FETCHERS = {
     "adzuna": _adzuna,
     "apify_linkedin": _apify_linkedin,
     "apify_indeed": _apify_indeed,
-    "curated": _curated,
 }
 
 # ATS keys whose URLs are trusted aggregator redirects (no parseable posting id
 # required); per-company ATS fetchers must still yield a specific-posting URL.
-_AGGREGATOR_ATS = {"curated", "adzuna", "apify_linkedin", "apify_indeed"}
+_AGGREGATOR_ATS = {"adzuna", "apify_linkedin", "apify_indeed"}
 
 # ATS keys that bill per run (Apify pay-per-result). Scheduled weekly — not
 # daily — and gated by the scrape-cadence guard in ``ingest_all``.
@@ -571,7 +537,7 @@ _PAID_ATS = {"apify_linkedin", "apify_indeed"}
 
 
 def companies_by_tier(tier: str = "all") -> list[str]:
-    """Portal names by cost tier: 'free' (ATS / Adzuna / curated), 'paid'
+    """Portal names by cost tier: 'free' (ATS / Adzuna), 'paid'
     (Apify pay-per-result), or 'all'."""
     if tier == "paid":
         return [n for n, c in CAREER_PAGES.items() if c["ats"] in _PAID_ATS]
@@ -582,8 +548,8 @@ def companies_by_tier(tier: str = "all") -> list[str]:
 
 def _normalize(company: str, job: dict[str, Any], require_real_url: bool) -> dict[str, Any] | None:
     """Derive work-model/role tags and validate the URL. ``require_real_url``
-    enforces a specific-posting URL (live APIs); curated entries may link to a
-    career root.
+    enforces a specific-posting URL (company boards); aggregators return trusted
+    redirect URLs instead.
 
     Metadata policy: only set what we can actually derive. ``job_type`` stays
     whatever the source reported (possibly None — "unknown", never fabricated);
@@ -623,8 +589,8 @@ _MAX_PER_AGGREGATOR = 300
 def run_scraper_for_company(company_name: str) -> list[dict[str, Any]]:
     """Fetch postings for one company via its configured provider.
 
-    Live providers (greenhouse/lever/amazon) require a real specific-posting URL;
-    curated entries are allowed to point at the company career page. A portal's
+    Live providers (greenhouse/lever/amazon) require a real specific-posting URL.
+    A portal's
     optional ``locations`` allowlist drops postings outside the focus market
     BEFORE the per-source cap, so e.g. a 400-job global board still yields all
     of its India roles.
@@ -633,8 +599,8 @@ def run_scraper_for_company(company_name: str) -> list[dict[str, Any]]:
     if not cfg:
         logger.warning("No career page configured for %s", company_name)
         return []
-    fetch = _FETCHERS.get(cfg["ats"], _curated)
-    # Curated + aggregator URLs are trusted redirects without a parseable posting
+    fetch = _FETCHERS[cfg["ats"]]
+    # Aggregator URLs are trusted redirects without a parseable posting
     # id; only the per-company ATS fetchers must yield a specific-posting URL.
     require_real_url = cfg["ats"] not in _AGGREGATOR_ATS
     allowed = cfg.get("locations")
@@ -657,7 +623,7 @@ def available_portals() -> list[dict[str, Any]]:
         {
             "company": name,
             "careers_url": cfg["careers_url"],
-            "live": cfg["ats"] != "curated",
+            "live": True,
             "ats": cfg["ats"],
             "group": cfg.get("group", "global"),
         }

@@ -447,13 +447,6 @@ export default function FilterPanel({ onFiltersChange, disabled }: FilterPanelPr
                             )}
                           </div>
                           <p className="flex-1 text-left text-xs font-medium text-foreground truncate">{portal.company}</p>
-                          <span className={`flex-shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
-                            portal.live
-                              ? "bg-secondary text-secondary-foreground"
-                              : "bg-muted text-muted-foreground"
-                          }`}>
-                            {portal.live ? "Live" : "Curated"}
-                          </span>
                         </motion.button>
                       );
                     })}

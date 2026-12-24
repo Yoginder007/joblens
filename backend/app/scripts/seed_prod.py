@@ -3,7 +3,7 @@ Production seeder — runs at deploy time (see start_prod.sh).
 
 Idempotent: only ingests if the jobs table is empty, so redeploys don't
 re-fetch. Pulls from every configured portal (live APIs + Adzuna if keys are
-set + curated big-tech). Safe to run against Postgres.
+set). Safe to run against Postgres.
 """
 import logging
 

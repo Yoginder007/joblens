@@ -7,7 +7,6 @@ from app.domains.ingestion.scrapers import (
     extract_job_id_from_url,
     extract_skills,
     is_valid_job_url,
-    run_scraper_for_company,
     strip_html,
 )
 
@@ -77,9 +76,8 @@ def test_available_portals_shape():
     portals = available_portals()
     names = {p["company"] for p in portals}
     # Core portals are represented, including the Indian live boards.
-    assert {"Postman", "CRED", "Amazon", "Uber", "Goldman Sachs", "Visa"} <= names
+    assert {"CRED", "Amazon", "Okta", "Adzuna"} <= names
     assert {"PhonePe", "Paytm", "Meesho", "Razorpay", "Groww"} <= names
-    # Razorpay upgraded from curated to a live Greenhouse board.
     razorpay = next(p for p in portals if p["company"] == "Razorpay")
     assert razorpay["live"] is True
     assert razorpay["careers_url"].startswith("http")
@@ -102,15 +100,12 @@ def test_extract_experience_years_prefers_context_max():
     assert extract_experience_years("no numbers here") == 0
 
 
-def test_curated_company_returns_real_posting():
-    # No network needed: curated provider returns verified postings.
-    jobs = run_scraper_for_company("Goldman Sachs")
-    assert len(jobs) >= 1
-    j = jobs[0]
-    assert j["company"] == "Goldman Sachs"
-    assert j["job_url"].startswith("http")
-    assert j["technical_skills"]
-    assert j["role_category"]  # tagged at normalization
+def test_every_portal_has_a_live_fetcher():
+    """No portal may serve hand-written postings: each one maps to a real source."""
+    from app.domains.ingestion.scrapers import _FETCHERS, CAREER_PAGES
+
+    assert "curated" not in _FETCHERS
+    assert {cfg["ats"] for cfg in CAREER_PAGES.values()} <= set(_FETCHERS)
 
 
 def test_normalize_drops_non_tech_when_tech_only():

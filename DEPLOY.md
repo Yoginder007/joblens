@@ -106,7 +106,7 @@ the maintenance runs below. A ~16 h/day window is ~490 h.
 The catalogue is built from providers on two cadences (GitHub Actions cron):
 
 - **Free (daily, 02:30 UTC):** ATS boards (Greenhouse/Lever/Amazon) + **Adzuna**
-  aggregator + curated postings. No per-call cost.
+  aggregator. No per-call cost.
 - **Paid (weekly, Mon 03:00 UTC):** **Apify** LinkedIn + Indeed actors
   (pay-per-result). Throttled in-app to once every 7 days via a `scrape_runs`
   ledger; `APIFY_MAX_ITEMS` caps results billed per run. Est. ~$1–2/month, within

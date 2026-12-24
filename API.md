@@ -161,8 +161,8 @@ Bulk upsert jobs `{ source, jobs[] }` — race-safe on `(source, source_id)`.
 
 ### `POST /api/ingest`  (`X-API-Key`)
 Trigger fetch + upsert. Body: `{ companies?, tier?, force?, background? }`. With
-`companies` empty, `tier` selects the cost tier — `"free"` (ATS / Adzuna /
-curated), `"paid"` (Apify LinkedIn/Indeed, weekly-guarded), or `"all"`. `force`
+`companies` empty, `tier` selects the cost tier — `"free"` (ATS /
+Adzuna), `"paid"` (Apify LinkedIn/Indeed, weekly-guarded), or `"all"`. `force`
 overrides the weekly paid-scrape guard; `background: true` runs it as a task
 (poll `GET /api/ingest/status`).
 

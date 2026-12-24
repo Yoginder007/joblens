@@ -110,8 +110,8 @@ two **cost tiers**:
 
 - **Free (refreshed daily):** Greenhouse & Lever public board APIs, Amazon
   search.json (queried per major city for coverage), the Adzuna aggregator
-  (falls back gracefully when keys are unset), and a small **curated**
-  real-posting set for companies without a public API.
+  (skipped when keys are unset). Companies without a public API are not faked:
+  their openings appear only when an aggregator returns them.
 - **Paid (refreshed weekly):** LinkedIn and Indeed via **Apify** pay-per-result
   actors. These are throttled in-app — a `scrape_runs` ledger guards them to one
   run per 7 days (override with `force`) and `APIFY_MAX_ITEMS` caps results

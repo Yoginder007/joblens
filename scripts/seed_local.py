@@ -2,9 +2,8 @@
 Offline/local seed — populate the local SQLite DB via the real scraper +
 IngestionService path, grouped by company (source = company).
 
-Live portals (Postman, CRED, Amazon) are fetched if you have internet; the rest
-use curated real postings. Either way every configured company shows up with a
-working Apply link.
+Needs internet: every job comes from a live board, so each one has a working
+Apply link.
 
 Usage (from backend/ so the sqlite path matches run_local.ps1):
     cd backend
