@@ -147,3 +147,24 @@ def test_ingest_upsert_refreshes_last_seen(db, monkeypatch):
     assert job.last_seen_at > first_seen - timedelta(days=1)
     # scraped_at (first-seen) is NOT rewritten by re-ingest.
     assert job.scraped_at is not None
+
+
+@pytest.mark.parametrize("sort_by, q", [("date", None), ("salary", None), ("relevance", "engineer")])
+def test_paging_returns_every_job_once_when_sort_values_tie(db, sort_by, q):
+    """One refresh gives many jobs the same timestamp; pages must not overlap."""
+    import uuid
+
+    now = datetime.now(timezone.utc)
+    # Insert in descending id order so insertion order can't hide a missing tie-breaker.
+    ids = sorted((uuid.uuid4() for _ in range(25)), reverse=True)
+    for n, job_id in enumerate(ids):
+        db.add(_job(id=job_id, source_id=f"tie-{n}", scraped_at=now, last_seen_at=now))
+    db.commit()
+
+    repo = JobRepository(db)
+    seen = [
+        job.id
+        for offset in range(0, 25, 10)
+        for job in repo.search(JobFilters(q=q), sort_by, 10, offset)
+    ]
+    assert seen == sorted(ids)

@@ -125,17 +125,20 @@ class JobRepository:
         return int(self.db.scalar(stmt) or 0)
 
     def search(self, f: JobFilters, sort_by: str, limit: int, offset: int) -> list[Job]:
+        # Every sort ends on the primary key: a refresh stamps hundreds of rows
+        # with the same time, and without a unique last key the order of ties can
+        # change between queries, so paging would repeat some jobs and skip others.
         stmt = self._apply(select(Job), f)
         if sort_by == "salary":
-            stmt = stmt.order_by(Job.salary_max.desc().nullslast())
+            stmt = stmt.order_by(Job.salary_max.desc().nullslast(), Job.id)
         elif sort_by == "relevance" and f.q:
             # Title hits rank above description-only hits, then freshest first.
             title_hit = case(
                 (func.lower(Job.title).like(f"%{f.q.lower()}%"), 0), else_=1
             )
-            stmt = stmt.order_by(title_hit.asc(), self._freshness_col().desc())
+            stmt = stmt.order_by(title_hit.asc(), self._freshness_col().desc(), Job.id)
         else:
-            stmt = stmt.order_by(self._freshness_col().desc())
+            stmt = stmt.order_by(self._freshness_col().desc(), Job.id)
         return list(self.db.scalars(stmt.offset(offset).limit(limit)))
 
     def recent(self, days: int, source: str | None, location: str | None, limit: int) -> list[Job]:
@@ -145,7 +148,7 @@ class JobRepository:
             stmt = stmt.where(Job.source.ilike(f"%{source}%"))
         if location:
             stmt = stmt.where(Job.location.ilike(f"%{location}%"))
-        stmt = stmt.order_by(self._freshness_col().desc()).limit(limit)
+        stmt = stmt.order_by(self._freshness_col().desc(), Job.id).limit(limit)
         return list(self.db.scalars(stmt))
 
     def eligible(self, candidate_exp: int, f: JobFilters, limit: int) -> list[Job]:
@@ -157,7 +160,7 @@ class JobRepository:
         """
         stmt = self._apply(select(Job), f)
         stmt = stmt.where(Job.required_experience_years <= candidate_exp)
-        stmt = stmt.order_by(self._freshness_col().desc())
+        stmt = stmt.order_by(self._freshness_col().desc(), Job.id)
         return list(self.db.scalars(stmt.limit(limit)))
 
     def nearest(self, embedding, candidate_exp: int, f: JobFilters, limit: int) -> list[tuple[Job, float]]:
