@@ -29,6 +29,7 @@ import html
 import json
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -215,6 +216,37 @@ def _map_job_type(raw: str | None) -> str | None:
     return None
 
 
+def parse_posted_date(raw: Any) -> datetime | None:
+    """A source's publish date as an aware UTC datetime, or None if unusable.
+
+    Accepts ISO strings (Greenhouse, Adzuna, Apify), epoch seconds/milliseconds
+    (Lever) and "December 24, 2026" (Amazon). Relative text ("30+ days ago") and
+    future dates return None — unknown beats a made-up date.
+    """
+    if not raw or isinstance(raw, bool):
+        return None
+    parsed: datetime | None = None
+    try:
+        if isinstance(raw, (int, float)):
+            seconds = raw / 1000 if raw > 1e11 else raw
+            parsed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        else:
+            text = str(raw).strip()
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                parsed = datetime.strptime(text, "%B %d, %Y")
+    except (ValueError, OverflowError, OSError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    parsed = parsed.astimezone(timezone.utc)
+    # A day of slack covers date-only values from time zones ahead of UTC.
+    if parsed > datetime.now(timezone.utc) + timedelta(days=1):
+        return None
+    return parsed
+
+
 # ── Per-ATS fetchers ─────────────────────────────────────────────────────────
 
 def _greenhouse(company: str, career_url: str) -> list[dict[str, Any]]:
@@ -244,6 +276,7 @@ def _greenhouse(company: str, career_url: str) -> list[dict[str, Any]]:
                     "location": (job.get("location") or {}).get("name", "Remote"),
                     "job_url": job_url,
                     "source_id": f"GH-{token}-{job_id}",
+                    "posted_date": parse_posted_date(job.get("first_published")),
                 })
     except Exception as exc:  # noqa: BLE001
         logger.error("Greenhouse error for %s: %s", company, exc)
@@ -273,6 +306,7 @@ def _lever(company: str, career_url: str) -> list[dict[str, Any]]:
                     "job_type": _map_job_type(commitment),
                     "job_url": job_url,
                     "source_id": f"LV-{token}-{job_id}",
+                    "posted_date": parse_posted_date(job.get("createdAt")),
                 })
     except Exception as exc:  # noqa: BLE001
         logger.error("Lever error for %s: %s", company, exc)
@@ -322,6 +356,7 @@ def _amazon(company: str, career_url: str) -> list[dict[str, Any]]:
                     "job_type": _map_job_type(job.get("job_schedule_type")),
                     "job_url": f"https://www.amazon.jobs{job.get('job_path', '')}",
                     "source_id": f"AMZ-{jid}",
+                    "posted_date": parse_posted_date(job.get("posted_date")),
                 })
     except Exception as exc:  # noqa: BLE001
         logger.error("Amazon error for %s: %s", company, exc)
@@ -361,6 +396,7 @@ def _adzuna_map(job: dict) -> dict[str, Any]:
         "job_type": _map_job_type(job.get("contract_time") or job.get("contract_type")),
         "job_url": job.get("redirect_url"),
         "source_id": f"ADZ-{job.get('id')}",
+        "posted_date": parse_posted_date(job.get("created")),
     }
 
 
@@ -448,6 +484,10 @@ def _run_apify_actor(actor_id: str, run_input: dict) -> list[dict]:
         return []
 
 
+# Publish-date fields across the LinkedIn/Indeed actors, most precise first.
+_APIFY_DATE_KEYS = ("postingDateParsed", "publishedAt", "datePosted", "postedDate", "postedAt")
+
+
 def _apify_map(item: dict, source_prefix: str) -> dict[str, Any] | None:
     """Map a single Apify dataset item to our job dict, tolerating the differing
     field names used by various LinkedIn/Indeed actors."""
@@ -483,6 +523,7 @@ def _apify_map(item: dict, source_prefix: str) -> dict[str, Any] | None:
         "salary_max": item.get("salaryMax") or salary.get("max"),
         "job_url": url,
         "source_id": f"{source_prefix}-{jid}",
+        "posted_date": next(filter(None, (parse_posted_date(item.get(k)) for k in _APIFY_DATE_KEYS)), None),
     }
 
 

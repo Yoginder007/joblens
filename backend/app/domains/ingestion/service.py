@@ -56,11 +56,13 @@ class IngestionService:
                 role_category=j.role_category or classify_role(j.title),
                 last_seen_at=now,
                 is_active=True,
+                posted_date=j.posted_date,
             )
             job_id, was_inserted = upsert(
                 self.db, Job, values,
                 conflict_constraint="uq_job_source_id",
-                update_cols=_UPDATE_KEYS,
+                # A feed that omits the date must not erase one we already know.
+                update_cols=(*_UPDATE_KEYS, "posted_date") if j.posted_date else _UPDATE_KEYS,
                 match_by=("source", "source_id"),
             )
             if was_inserted:

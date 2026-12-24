@@ -50,6 +50,7 @@ class JobCreate(BaseModel):
     job_type: str | None = None
     role_category: str | None = None
     is_remote: bool = False
+    posted_date: datetime | None = None
 
 
 class FacetCounts(BaseModel):

@@ -120,3 +120,20 @@ def test_normalize_drops_non_tech_when_tech_only():
     normalized = _normalize("Acme", dict(eng), require_real_url=False)
     assert normalized is not None
     assert normalized["role_category"] == "Backend"
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("2026-09-16T09:11:57-04:00", "2026-09-16T13:11:57+00:00"),  # Greenhouse
+    (1757916149833, "2025-09-15T06:02:29.833000+00:00"),          # Lever (ms)
+    ("December 24, 2025", "2025-12-24T00:00:00+00:00"),           # Amazon
+    ("2026-10-01T08:00:00Z", "2026-10-01T08:00:00+00:00"),        # Adzuna
+    ("30+ days ago", None),
+    ("2999-01-01", None),
+    ("", None),
+    (None, None),
+])
+def test_parse_posted_date(raw, expected):
+    from app.domains.ingestion.scrapers import parse_posted_date
+
+    parsed = parse_posted_date(raw)
+    assert (parsed.isoformat() if parsed else None) == expected

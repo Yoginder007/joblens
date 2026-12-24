@@ -101,7 +101,7 @@ class JobRepository:
             stmt = stmt.where(Job.required_experience_years <= f.experience_max)
         if f.posted_within_days is not None:
             cutoff = datetime.now(timezone.utc) - timedelta(days=f.posted_within_days)
-            stmt = stmt.where(self._freshness_col() >= cutoff)
+            stmt = stmt.where(self._posted_col() >= cutoff)
         if f.industry:
             stmt = stmt.where(func.lower(Job.industry) == f.industry.lower())
         if f.job_type:
@@ -115,10 +115,12 @@ class JobRepository:
         return stmt
 
     @staticmethod
-    def _freshness_col():
-        """Freshness = when a scrape last returned the posting; legacy rows
-        (pre-``last_seen_at``) fall back to first-scrape time."""
-        return func.coalesce(Job.last_seen_at, Job.scraped_at)
+    def _posted_col():
+        """When the job was posted. Sources that report no date fall back to the
+        first time we saw the job — the closest honest answer, and the same date
+        the job card shows. (``last_seen_at`` only says "still open" and moves on
+        every refresh, so it must not drive "posted within" filters.)"""
+        return func.coalesce(Job.posted_date, Job.scraped_at)
 
     def count(self, f: JobFilters) -> int:
         stmt = self._apply(select(func.count()).select_from(Job), f)
@@ -132,23 +134,23 @@ class JobRepository:
         if sort_by == "salary":
             stmt = stmt.order_by(Job.salary_max.desc().nullslast(), Job.id)
         elif sort_by == "relevance" and f.q:
-            # Title hits rank above description-only hits, then freshest first.
+            # Title hits rank above description-only hits, then newest first.
             title_hit = case(
                 (func.lower(Job.title).like(f"%{f.q.lower()}%"), 0), else_=1
             )
-            stmt = stmt.order_by(title_hit.asc(), self._freshness_col().desc(), Job.id)
+            stmt = stmt.order_by(title_hit.asc(), self._posted_col().desc(), Job.id)
         else:
-            stmt = stmt.order_by(self._freshness_col().desc(), Job.id)
+            stmt = stmt.order_by(self._posted_col().desc(), Job.id)
         return list(self.db.scalars(stmt.offset(offset).limit(limit)))
 
     def recent(self, days: int, source: str | None, location: str | None, limit: int) -> list[Job]:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-        stmt = select(Job).where(Job.is_active.is_(True), self._freshness_col() >= cutoff)
+        stmt = select(Job).where(Job.is_active.is_(True), self._posted_col() >= cutoff)
         if source:
             stmt = stmt.where(Job.source.ilike(f"%{source}%"))
         if location:
             stmt = stmt.where(Job.location.ilike(f"%{location}%"))
-        stmt = stmt.order_by(self._freshness_col().desc(), Job.id).limit(limit)
+        stmt = stmt.order_by(self._posted_col().desc(), Job.id).limit(limit)
         return list(self.db.scalars(stmt))
 
     def eligible(self, candidate_exp: int, f: JobFilters, limit: int) -> list[Job]:
@@ -160,7 +162,7 @@ class JobRepository:
         """
         stmt = self._apply(select(Job), f)
         stmt = stmt.where(Job.required_experience_years <= candidate_exp)
-        stmt = stmt.order_by(self._freshness_col().desc(), Job.id)
+        stmt = stmt.order_by(self._posted_col().desc(), Job.id)
         return list(self.db.scalars(stmt.limit(limit)))
 
     def nearest(self, embedding, candidate_exp: int, f: JobFilters, limit: int) -> list[tuple[Job, float]]:
@@ -208,10 +210,10 @@ class JobRepository:
 
         # Single pass: one conditional SUM per bucket instead of 5 COUNT queries.
         now = datetime.now(timezone.utc)
-        fresh = self._freshness_col()
+        posted_at = self._posted_col()
         buckets = (("24h", 1), ("3d", 3), ("7d", 7), ("14d", 14), ("30d", 30))
         cols = [
-            func.sum(case((fresh >= now - timedelta(days=d), 1), else_=0)).label(label)
+            func.sum(case((posted_at >= now - timedelta(days=d), 1), else_=0)).label(label)
             for label, d in buckets
         ]
         row = self.db.execute(self._apply(select(*cols), f)).one()

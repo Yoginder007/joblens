@@ -46,6 +46,14 @@ export function faviconUrl(domain: string, size = 64): string {
   return `https://www.google.com/s2/favicons?domain=${domain}&sz=${size}`;
 }
 
+/** Card date: the real posting date, or when we first listed the job. */
+export function jobDateLabel(job: { posted_date: string | null; scraped_at: string | null }): string | null {
+  const posted = daysAgo(job.posted_date);
+  if (posted) return `Posted ${posted}`;
+  const added = daysAgo(job.scraped_at);
+  return added ? `Added ${added}` : null;
+}
+
 /** Human freshness label from an ISO date ("today", "3d ago", "2mo ago"). */
 export function daysAgo(iso: string | null | undefined): string | null {
   if (!iso) return null;

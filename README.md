@@ -73,10 +73,10 @@
   by a GitHub Actions cron (nightly catalogue refresh + role backfill +
   stale-job cleanup, daily/weekly alert runs) hitting key-protected
   maintenance endpoints.
-- **Freshness that tracks reality.** Every re-scrape refreshes a job's
-  `last_seen_at`; date filters and stale-job deactivation key off "still live
-  in the feed", not "first scraped" — long-running postings never falsely age
-  out.
+- **Dates that mean what they say.** "Posted" filters, sorting and job cards use
+  the date the source published the job (or the day it was first listed, when the
+  source gives none). Stale-job cleanup is separate: it keys off `last_seen_at`,
+  so a long-running posting stays up as long as it is still in the feed.
 
 ## Architecture
 

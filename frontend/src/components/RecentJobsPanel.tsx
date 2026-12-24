@@ -6,7 +6,7 @@ import { searchJobs, type FacetCounts, type RecentJob, type SearchV2Filters } fr
 import AdvancedSearchPanel from "./AdvancedSearchPanel";
 import JobDetailDrawer from "./JobDetailDrawer";
 import JobDetailBody from "./JobDetailBody";
-import { daysAgo } from "@/lib/ui";
+import { jobDateLabel } from "@/lib/ui";
 import CompanyAvatar from "./CompanyAvatar";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/lib/useMediaQuery";
@@ -325,7 +325,7 @@ function PageControls({
 function JobBrowseCard({
   job, onOpen, active = false, compact = false,
 }: { job: RecentJob; onOpen: (job: RecentJob) => void; active?: boolean; compact?: boolean }) {
-  const fresh = daysAgo(job.posted_date || job.scraped_at);
+  const fresh = jobDateLabel(job);
 
   return (
     <div

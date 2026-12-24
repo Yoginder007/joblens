@@ -93,7 +93,7 @@ Faceted search. Query params (all optional):
 | `industry` | string | |
 | `experience_min` / `experience_max` | int | |
 | `salary_min` / `salary_max` | int | |
-| `posted_within_days` | int | 1–365 |
+| `posted_within_days` | int | 1–365; uses the source's posting date, or the first-listed date when there is none |
 | `companies` | csv | filter to specific companies |
 | `sources` | csv | filter to specific portals |
 | `sort_by` | enum | `date` · `relevance` · `salary` |

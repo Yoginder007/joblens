@@ -318,7 +318,7 @@ export default function Home() {
                       />
                     </>
                   }
-                  subtitle="Browse all jobs posted in the last 2 months across every integrated board — no resume required."
+                  subtitle="Browse every open job across all our sources — no resume required."
                 >
                   {browseJobCount !== null && browseJobCount > 0 && (
                     <motion.div

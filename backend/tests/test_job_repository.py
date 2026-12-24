@@ -64,17 +64,22 @@ def test_experience_max_zero_is_a_real_filter(db):
     assert len(all_jobs) == 2
 
 
-def test_posted_within_uses_last_seen_not_first_scrape(db):
-    """A posting continuously re-scraped stays 'fresh' even if first seen long ago."""
+def test_posted_within_uses_posting_date_not_last_refresh(db):
+    """A refresh touches every open job; that must not make old jobs look new."""
     now = datetime.now(timezone.utc)
-    db.add(_job(source_id="old-but-live", scraped_at=now - timedelta(days=90), last_seen_at=now))
-    db.add(_job(source_id="gone", scraped_at=now - timedelta(days=90),
-                last_seen_at=now - timedelta(days=60)))
+    db.add(_job(source_id="new", posted_date=now - timedelta(days=2)))
+    db.add(_job(source_id="old-but-open", posted_date=now - timedelta(days=90)))
+    # No date from the source → first time we saw it.
+    db.add(_job(source_id="undated-new", scraped_at=now - timedelta(days=1)))
+    db.add(_job(source_id="undated-old", scraped_at=now - timedelta(days=60)))
     db.commit()
 
     repo = JobRepository(db)
-    fresh = repo.search(JobFilters(posted_within_days=7), "date", 10, 0)
-    assert [j.source_id for j in fresh] == ["old-but-live"]
+    week = repo.search(JobFilters(posted_within_days=7), "date", 10, 0)
+    assert [j.source_id for j in week] == ["undated-new", "new"]  # newest first
+    assert repo.facets(JobFilters()).posted_within == {
+        "24h": 0, "3d": 2, "7d": 2, "14d": 2, "30d": 2,
+    }
 
 
 def test_role_category_filter_and_facets(db):
@@ -168,3 +173,22 @@ def test_paging_returns_every_job_once_when_sort_values_tie(db, sort_by, q):
         for job in repo.search(JobFilters(q=q), sort_by, 10, offset)
     ]
     assert seen == sorted(ids)
+
+
+def test_reingest_fills_posting_date_and_never_erases_it(db, monkeypatch):
+    import app.workers.tasks as tasks
+    from app.domains.ingestion.service import IngestionService
+    from app.domains.jobs.schemas import JobCreate
+
+    monkeypatch.setattr(tasks.generate_job_embedding, "delay", lambda *a, **k: None)
+    svc = IngestionService(db)
+    base = dict(title="Backend Engineer", company="Acme", description="x", source_id="D-1")
+    posted = datetime(2026, 9, 16, tzinfo=timezone.utc)
+
+    svc.ingest("Acme", [JobCreate(**base)])  # row from before dates were saved
+    assert db.query(Job).one().posted_date is None
+    svc.ingest("Acme", [JobCreate(**base, posted_date=posted)])
+    svc.ingest("Acme", [JobCreate(**base)])  # feed without the date
+    job = db.query(Job).one()
+    db.refresh(job)
+    assert job.posted_date.date() == posted.date()

@@ -1,7 +1,7 @@
 "use client";
 
 import type { RecentJob } from "@/lib/api";
-import { daysAgo } from "@/lib/ui";
+import { jobDateLabel } from "@/lib/ui";
 import CompanyAvatar from "./CompanyAvatar";
 
 interface JobDetailBodyProps {
@@ -15,7 +15,7 @@ interface JobDetailBodyProps {
  * Shared by the mobile slide-over drawer and the desktop split-view pane.
  */
 export default function JobDetailBody({ job, onClose }: JobDetailBodyProps) {
-  const fresh = daysAgo(job.posted_date || job.scraped_at);
+  const fresh = jobDateLabel(job);
 
   return (
     <div className="p-6">
