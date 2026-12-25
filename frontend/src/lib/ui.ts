@@ -50,9 +50,11 @@ export function refreshLabel(at: string): { text: string; stale: boolean } {
 }
 
 const DAY_MS = 86_400_000;
+const midnight = (date: Date) => new Date(date).setHours(0, 0, 0, 0);
 
+/** By the calendar, as people count: in the morning, a job from last evening is from yesterday. */
 export function daysAgo(at: string): string {
-  const days = Math.floor((Date.now() - new Date(at).getTime()) / DAY_MS);
+  const days = Math.round((midnight(new Date()) - midnight(new Date(at))) / DAY_MS);
   if (days <= 0) return "today";
   if (days === 1) return "yesterday";
   if (days < 30) return `${days} days ago`;

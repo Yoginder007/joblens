@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { companyLogo, dateLabel, initials, payLabel, refreshLabel, yearsLabel } from "./ui.ts";
+import { mock, test } from "node:test";
+import { companyLogo, dateLabel, daysAgo, initials, payLabel, refreshLabel, yearsLabel } from "./ui.ts";
+
+mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 26, 9, 30) }); // in the morning of 26 December
 
 const daysBack = (days: number) => new Date(Date.now() - days * 86_400_000 - 1000).toISOString();
 
@@ -9,6 +11,14 @@ test("a card says whether it knows the posting date", () => {
   assert.equal(dateLabel({ posted_date: null, scraped_at: daysBack(1) }), "Added yesterday");
   assert.equal(dateLabel({ posted_date: daysBack(0), scraped_at: daysBack(0) }), "Posted today");
   assert.equal(dateLabel({ posted_date: daysBack(65), scraped_at: daysBack(0) }), "Posted 2 months ago");
+});
+
+test("days are counted by the calendar, not in steps of 24 hours", () => {
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour).toISOString();
+  assert.equal(daysAgo(at(26, 0)), "today");
+  assert.equal(daysAgo(at(25, 23)), "yesterday"); // only ten hours ago
+  assert.equal(daysAgo(at(24, 12)), "2 days ago");
+  assert.deepEqual(refreshLabel(at(24, 12)), { text: "Updated 2 days ago", stale: false }); // not yet 48 hours
 });
 
 test("the list warns once the daily refresh has missed two days", () => {
