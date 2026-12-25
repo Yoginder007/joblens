@@ -64,6 +64,10 @@ def get_engine() -> Engine:
 def _factory() -> sessionmaker:
     global _session_factory
     if _session_factory is None:
+        # The tables refer to each other by name, so a query needs to know all of them,
+        # whichever part of the app has been loaded.
+        from app.db import base  # noqa: F401
+
         _session_factory = sessionmaker(
             bind=get_engine(), autocommit=False, autoflush=False
         )

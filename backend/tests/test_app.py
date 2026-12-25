@@ -1,6 +1,8 @@
 """What holds for every endpoint: headers, size limits, errors, settings, logs."""
 import logging
 import re
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -88,6 +90,19 @@ def test_old_local_database_is_named_instead_of_failing_later(tmp_path, monkeypa
 def test_addresses_of_outside_calls_are_not_logged():
     configure_logging()
     assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+
+
+@pytest.mark.parametrize("start", [
+    "import app.main",  # the server
+    # A separate worker loads only what its task needs.
+    "from app.core.database import SessionLocal; from app.domains.ingestion.service import latest; latest(SessionLocal())",
+])
+def test_each_process_can_start_on_its_own(start):
+    """The tests have loaded everything already, so here a missing import wouldn't show."""
+    run = subprocess.run(
+        [sys.executable, "-c", start], cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=60
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
 
 
 def test_startup_and_shutdown_run(monkeypatch):

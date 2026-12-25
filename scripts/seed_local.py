@@ -17,7 +17,6 @@ os.environ.setdefault("UPLOAD_DIR", "./uploads")
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
-import app.db.base  # noqa: E402,F401  (registers all models)
 from app.core.database import SessionLocal, init_db  # noqa: E402
 from app.domains.ingestion import service  # noqa: E402
 from app.domains.ingestion.portals import portals_by_tier  # noqa: E402
