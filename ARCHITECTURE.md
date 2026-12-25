@@ -202,6 +202,10 @@ matches, and `/email` is where the links in our emails end. All data comes from 
   loses nothing. A résumé that has been read before shows its matches at once.
 - **The free server sleeps.** `lib/server.ts` asks until it answers. Reading calls that failed
   meanwhile wait for that and are then repeated; what somebody has typed stays.
+- **What is typed early stays** (`lib/useEarlyInput.ts`). On a slow phone the page can be seen
+  seconds before its scripts are there. React would empty the fields then, so it is told what
+  they hold. Enter in the keyword field needs no script at all (the field is called `q`, as in
+  the address).
 
 ## 8. Schema ownership & migrations
 
