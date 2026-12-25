@@ -28,6 +28,9 @@ class CandidateRepository:
     def delete_login(self, token: str) -> None:
         self.db.execute(delete(Login).where(Login.token_hash == hash_token(token)))
 
+    def delete_logins(self, candidate_id: uuid.UUID) -> None:
+        self.db.execute(delete(Login).where(Login.candidate_id == candidate_id))
+
     def delete_expired_logins(self, candidate_id: uuid.UUID) -> None:
         self.db.execute(
             delete(Login).where(

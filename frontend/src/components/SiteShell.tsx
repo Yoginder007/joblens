@@ -7,14 +7,14 @@ import { usePathname, useRouter } from "next/navigation";
 import { motion, MotionConfig } from "framer-motion";
 import { changeAddress, filtersInAddress } from "@/lib/address";
 import { API_BASE, useServer } from "@/lib/server";
-import { MatchContext, useMatchFlow } from "@/lib/useMatchFlow";
-import type { AuthMode } from "./AuthModal";
+import { MatchContext, useMatchFlow, type DialogName } from "@/lib/useMatchFlow";
 import Logo from "./Logo";
 import ThemeToggle from "./ThemeToggle";
 import UserMenu from "./UserMenu";
 
 // Downloaded when somebody opens them, so the first page stays small.
 const AuthModal = dynamic(() => import("./AuthModal"), { ssr: false });
+const DeleteData = dynamic(() => import("./DeleteData"), { ssr: false });
 const MyAlerts = dynamic(() => import("./MyAlerts"), { ssr: false });
 
 const TABS = [
@@ -27,10 +27,11 @@ export default function SiteShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
   const { health } = useServer();
-  const [auth, setAuth] = useState<{ open: boolean; mode: AuthMode } | null>(null);
-  const [alerts, setAlerts] = useState<{ open: boolean } | null>(null);
-  const askForLogin = useCallback(() => setAuth({ open: true, mode: "login" }), []);
-  const match = useMatchFlow(path === "/match", askForLogin);
+  const [dialog, setDialog] = useState<{ name: DialogName; open: boolean } | null>(null);
+  const openDialog = useCallback((name: DialogName) => setDialog({ name, open: true }), []);
+  const match = useMatchFlow(path === "/match", openDialog);
+  // It keeps its name while it fades out.
+  const box = { open: !!dialog?.open, onClose: () => setDialog((last) => last && { ...last, open: false }) };
 
   return (
     <MotionConfig reducedMotion="user">
@@ -68,15 +69,17 @@ export default function SiteShell({ children }: { children: ReactNode }) {
           <div className="flex items-center gap-2 sm:gap-3">
             <ThemeToggle />
             <UserMenu account={match.account}
-              onLogin={askForLogin}
-              onSignup={() => setAuth({ open: true, mode: "signup" })}
-              onAlerts={health?.email_alerts ? () => setAlerts({ open: true }) : undefined}
-              onSignOut={match.forget} />
+              onLogin={() => openDialog("login")}
+              onSignup={() => openDialog("signup")}
+              onAlerts={health?.email_alerts ? () => openDialog("alerts") : undefined}
+              onSignOut={match.forget}
+              onDelete={() => openDialog("delete")} />
           </div>
         </Header>
 
-        {auth && <AuthModal open={auth.open} initialMode={auth.mode} onClose={() => setAuth({ ...auth, open: false })} />}
-        {alerts && <MyAlerts open={alerts.open} onClose={() => setAlerts({ open: false })} />}
+        {(dialog?.name === "login" || dialog?.name === "signup") && <AuthModal {...box} initialMode={dialog.name} />}
+        {dialog?.name === "alerts" && <MyAlerts {...box} />}
+        {dialog?.name === "delete" && <DeleteData {...box} />}
 
         <main id="content" tabIndex={-1} className="mx-auto max-w-6xl px-4 py-10 outline-none sm:px-6 sm:py-12">
           {children}

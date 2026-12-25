@@ -10,13 +10,16 @@ Email = Annotated[EmailStr, Field(max_length=255), AfterValidator(str.lower)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255, pattern=r"^[^\x00]+$")]
 
 
+Password = Annotated[str, Field(min_length=8, max_length=128)]
+
+
 class CandidateCreate(BaseModel):
     email: Email
     full_name: Name
 
 
 class SignupRequest(CandidateCreate):
-    password: str = Field(..., min_length=8, max_length=128)
+    password: Password
 
 
 class LoginRequest(BaseModel):
@@ -24,10 +27,18 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class ForgottenPassword(BaseModel):
+    email: Email
+
+
 class LinkToken(BaseModel):
     """The token of a link that we sent by email."""
 
     token: str = Field(..., max_length=200)
+
+
+class NewPassword(LinkToken):
+    password: Password
 
 
 class CandidateResponse(BaseModel):

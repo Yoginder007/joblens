@@ -87,7 +87,7 @@ export default function ResumeUploader({ file, saved, onChange }: ResumeUploader
               <span className="block text-sm font-medium text-foreground">
                 Drop your résumé here or <span className="font-semibold underline">browse</span>
               </span>
-              <span id="resume-help" className="block text-xs text-muted-foreground mt-1">PDF, up to {MAX_MB} MB</span>
+              <span id="resume-help" className="block text-xs text-muted-foreground mt-1">PDF, up to {MAX_MB} MB. We delete the file once we&apos;ve read it.</span>
             </span>
           )}
         </span>

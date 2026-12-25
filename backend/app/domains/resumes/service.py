@@ -66,7 +66,7 @@ class ResumeService:
             self.db.add(resume)
             self.db.commit()
         except Exception:
-            _delete_file(path)
+            delete_file(path)
             raise
         self.db.refresh(resume)
 
@@ -105,7 +105,7 @@ class ResumeService:
         path = resume.file_path
         self.db.delete(resume)
         self.db.commit()
-        _delete_file(path)
+        delete_file(path)
 
 
 def process(resume_id: uuid.UUID) -> None:
@@ -135,7 +135,7 @@ def process(resume_id: uuid.UUID) -> None:
             db.rollback()
             save(status="failed", error=_TRY_AGAIN)
         finally:
-            _delete_file(path)
+            delete_file(path)
             save(file_path="")
 
 
@@ -155,6 +155,6 @@ def _age(moment: datetime) -> timedelta:
     return datetime.now(timezone.utc) - moment
 
 
-def _delete_file(path: str) -> None:
+def delete_file(path: str) -> None:
     if path and os.path.exists(path):
         os.remove(path)

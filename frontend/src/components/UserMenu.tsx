@@ -14,10 +14,11 @@ interface UserMenuProps {
   /** Missing when this server can't send alerts. */
   onAlerts?: () => void;
   onSignOut: () => void;
+  onDelete: () => void;
 }
 
 /** Log-in buttons, or the account's menu. */
-export default function UserMenu({ account, onLogin, onSignup, onAlerts, onSignOut }: UserMenuProps) {
+export default function UserMenu({ account, onLogin, onSignup, onAlerts, onSignOut, onDelete }: UserMenuProps) {
   if (!account) {
     return (
       <div className="flex items-center gap-1 sm:gap-2">
@@ -41,6 +42,7 @@ export default function UserMenu({ account, onLogin, onSignup, onAlerts, onSignO
             </div>
             {onAlerts && <Item icon="bell" label="My alerts" onClick={onAlerts} />}
             <Item icon="signOut" label="Sign out" onClick={onSignOut} />
+            <Item icon="trash" label="Delete account" onClick={onDelete} />
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

@@ -1,21 +1,27 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
-import { login, signup } from "@/lib/api";
+import { useState, type FormEvent } from "react";
+import { forgotPassword, login, signup } from "@/lib/api";
+import { useServer } from "@/lib/server";
 import { getSession, saveLogin } from "@/lib/session";
-import Icon from "./Icon";
 import Modal from "./Modal";
+import PasswordField from "./PasswordField";
 import { Button } from "./ui/button";
 
-export type AuthMode = "login" | "signup";
+const LABEL = "mb-1.5 block text-xs font-medium text-muted-foreground";
+const BUTTONS = {
+  login: ["Log in", "Logging in…"],
+  signup: ["Create account", "Creating your account…"],
+  forgot: ["Email me a link", "One moment…"],
+} as const;
 
 interface AuthModalProps {
   open: boolean;
-  initialMode: AuthMode;
+  initialMode: "login" | "signup";
   onClose: () => void;
 }
 
-/** Log-in and sign-up box. */
+/** Log in, sign up, or ask for a new password. */
 export default function AuthModal({ open, initialMode, onClose }: AuthModalProps) {
   return (
     <Modal open={open} title="Your JobLens account" onClose={onClose}>
@@ -24,12 +30,18 @@ export default function AuthModal({ open, initialMode, onClose }: AuthModalProps
   );
 }
 
-function AuthForm({ initialMode, onDone }: { initialMode: AuthMode; onDone: () => void }) {
-  const [mode, setMode] = useState(initialMode);
-  const [showPassword, setShowPassword] = useState(false);
+function AuthForm({ initialMode, onDone }: { initialMode: "login" | "signup"; onDone: () => void }) {
+  const { health } = useServer();
+  const [mode, setMode] = useState<keyof typeof BUTTONS>(initialMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const isSignup = mode === "signup";
+  const [askedFor, setAskedFor] = useState<string | null>(null); // the address of a forgotten password
+
+  const show = (next: typeof mode) => {
+    setMode(next);
+    setError(null);
+    setAskedFor(null);
+  };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -38,24 +50,26 @@ function AuthForm({ initialMode, onDone }: { initialMode: AuthMode; onDone: () =
     const [email, password, name] = [field("email"), field("password"), field("name")];
     setBusy(true);
     setError(null);
+    setAskedFor(null);
     try {
-      const result = isSignup
-        ? await signup(email, name, password, getSession()?.token)
-        : await login(email, password);
-      saveLogin(result, true);
-      onDone();
+      if (mode === "forgot") {
+        await forgotPassword(email);
+        setAskedFor(email);
+      } else {
+        saveLogin(mode === "signup" ? await signup(email, name, password, getSession()?.token) : await login(email, password), true);
+        onDone();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   return (
     <>
       <div className="mb-6 flex gap-1 rounded-xl bg-muted p-1">
         {([["login", "Log in"], ["signup", "Sign up"]] as const).map(([value, label]) => (
-          <button key={value} type="button" aria-pressed={mode === value}
-            onClick={() => { setMode(value); setError(null); }}
+          <button key={value} type="button" aria-pressed={mode === value} onClick={() => show(value)}
             className={`flex-1 rounded-lg py-2 text-xs font-bold transition-colors ${
               mode === value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
             }`}>
@@ -65,40 +79,36 @@ function AuthForm({ initialMode, onDone }: { initialMode: AuthMode; onDone: () =
       </div>
 
       <form onSubmit={submit} className="space-y-4">
-        {isSignup && (
-          <Field label="Full name">
+        {mode === "signup" && (
+          <label className="block">
+            <span className={LABEL}>Full name</span>
             <input type="text" name="name" required maxLength={255} autoComplete="name" className="field h-10" />
-          </Field>
+          </label>
         )}
-        <Field label="Email">
+        {mode === "forgot" && (
+          <p className="text-sm text-muted-foreground">We send a link to your email address. With it you can choose a new password.</p>
+        )}
+        <label key="email" className="block">
+          <span className={LABEL}>Email</span>
           <input type="email" name="email" required maxLength={255} placeholder="you@example.com"
-            autoComplete={isSignup ? "email" : "username"} className="field h-10" />
-        </Field>
-        <Field label={isSignup ? "Password (at least 8 characters)" : "Password"}>
-          <span className="relative block">
-            <input type={showPassword ? "text" : "password"} name="password" required maxLength={128}
-              minLength={isSignup ? 8 : undefined}
-              autoComplete={isSignup ? "new-password" : "current-password"} className="field h-10 pr-11" />
-            <button type="button" onClick={() => setShowPassword(!showPassword)} aria-label="Show password" aria-pressed={showPassword}
-              className="absolute right-1 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground">
-              <Icon name={showPassword ? "hide" : "show"} />
-            </button>
-          </span>
-        </Field>
+            autoComplete={mode === "signup" ? "email" : "username"} className="field h-10" />
+        </label>
+        {mode !== "forgot" && <PasswordField isNew={mode === "signup"} />}
+        {mode === "login" && health?.email_alerts && (
+          <button type="button" className="-mt-1 block py-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            onClick={(event) => {
+              event.currentTarget.form?.querySelector<HTMLInputElement>("[name=email]")?.focus();
+              show("forgot");
+            }}>
+            Forgot password?
+          </button>
+        )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button type="submit" size="lg" disabled={busy} className="h-11 w-full font-bold">
-          {busy ? (isSignup ? "Creating your account…" : "Logging in…") : isSignup ? "Create account" : "Log in"}
-        </Button>
+        <p role="status" className="text-sm text-foreground empty:hidden">
+          {askedFor && `If ${askedFor} has an account here, a link is on its way. It works for one hour. Please look in the spam folder too.`}
+        </p>
+        <Button type="submit" size="lg" disabled={busy} className="h-11 w-full font-bold">{BUTTONS[mode][busy ? 1 : 0]}</Button>
       </form>
     </>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-medium text-muted-foreground">{label}</span>
-      {children}
-    </label>
   );
 }

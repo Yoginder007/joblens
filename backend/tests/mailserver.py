@@ -24,6 +24,10 @@ class MailServer(socketserver.ThreadingTCPServer):
         self.server_close()
 
 
+def text_of(message: EmailMessage, kind: str = "plain") -> str:
+    return message.get_body((kind,)).get_content().replace("\r\n", "\n")
+
+
 class _Conversation(socketserver.StreamRequestHandler):
     server: MailServer
 

@@ -128,6 +128,8 @@ class SubscriptionService:
 
     def _run(self, alert_id: uuid.UUID, now: datetime) -> str | None:
         alert = self.db.get(Subscription, alert_id)
+        if alert is None:
+            return None  # its owner has just deleted it
         previous_run = alert.last_run_at
         if not self.repo.claim(alert_id, now):
             return None  # another run is sending it

@@ -46,6 +46,7 @@ from app.domains.resumes.models import Resume  # noqa: E402
 from app.main import app as api  # noqa: E402
 from app.services.embedding import RESUME, embed_text, vector_key  # noqa: E402
 from app.services.places import places_of  # noqa: E402
+from tests.mailserver import MailServer  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -149,3 +150,17 @@ def guest(client):
         assert reply.status_code == 201, reply.text
         return {"Authorization": f"Bearer {reply.json()['access_token']}"}
     return start
+
+
+@pytest.fixture
+def inbox(monkeypatch):
+    """Switches email on, with a server that keeps what it receives."""
+    with MailServer() as server:
+        for name, value in {
+            "SMTP_HOST": "127.0.0.1", "SMTP_PORT": server.port, "SMTP_USE_TLS": False,
+            "SMTP_FROM": "JobLens <alerts@joblens.example>", "SITE_URL": "https://site.example",
+            "RENDER_EXTERNAL_URL": "https://api.example",
+        }.items():
+            monkeypatch.setattr(get_settings(), name, value)
+        ratelimit.mails_per_address._hits.clear()
+        yield server

@@ -138,9 +138,9 @@ emails on) add a monitor for `https://<your-api>.onrender.com/api/health/catalog
 once or twice a day. It returns `503` when half of the sources haven't been read for two
 days, and names them.
 
-## 8. Email alerts (optional)
+## 8. Email: job alerts and forgotten passwords (optional)
 
-Until this is set up, the site doesn't offer email alerts.
+Until this is set up, the site offers neither email alerts nor "Forgot password?".
 
 Render's free plan blocks the usual mail ports 25, 465 and 587
 ([announcement](https://render.com/changelog/free-web-services-will-no-longer-allow-outbound-traffic-to-smtp-ports)),
@@ -158,7 +158,7 @@ so pick a provider that also listens on **2525**. Brevo does, and its free plan 
 
    `SMTP_PORT` is already 2525 in `render.yaml`; add it if your service doesn't have it.
 4. After the restart, `/api/health` shows `"email_alerts": true` and the site offers
-   alerts. Make one for yourself: the first email asks you to confirm your address.
+   both. Make an alert for yourself: the first email asks you to confirm your address.
 
 The links in the emails lead to the first address in `CORS_ORIGINS`; set `SITE_URL` if
 the site runs somewhere else. When an alert can't be sent, the daily workflow turns red

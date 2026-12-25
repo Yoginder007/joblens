@@ -3,13 +3,15 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useAddress } from "./address";
 import {
-  ApiError, correctYears, getMatches, listResumes, startGuestVisit, uploadResume, waitForResume, type Resume,
+  ApiError, correctYears, deletePerson, getMatches, listResumes, startGuestVisit, uploadResume, waitForResume, type Resume,
 } from "./api";
 import { toParams } from "./filters";
 import { getSession, saveLogin, setSession, signOut, useSession, type Session } from "./session";
 import { useAnswer } from "./useAnswer";
 
 export type MatchStatus = "uploading" | Resume["status"];
+/** The boxes that can open over a page. */
+export type DialogName = "login" | "signup" | "alerts" | "delete";
 
 const FIRST = 50; // matches to start with
 export const MOST = 200; // the server gives no more at once
@@ -20,9 +22,9 @@ const loginEnded = (e: unknown) => e instanceof ApiError && e.status === 401;
  * From a résumé to the jobs that fit: what the "Match" page remembers and does.
  * It lives outside of that page, so nothing is lost on a visit to "Browse".
  *
- * `active` says whether the page is open, `askForLogin` opens the log-in box.
+ * `active` says whether the page is open.
  */
-export function useMatchFlow(active: boolean, askForLogin: () => void) {
+export function useMatchFlow(active: boolean, openDialog: (name: DialogName) => void) {
   const session = useSession();
   const { filters, mode } = useAddress();
   const [step, setStep] = useState(0); // of the form
@@ -55,8 +57,8 @@ export function useMatchFlow(active: boolean, askForLogin: () => void) {
   /** The server doesn't know this login any more. */
   const endLogin = useCallback((who: Session) => {
     if (getSession()?.token === who.token) setSession(null);
-    if (who.account) askForLogin();
-  }, [askForLogin]);
+    if (who.account) openDialog("login");
+  }, [openDialog]);
 
   // Look for that résumé when the page is opened, once per person.
   useEffect(() => {
@@ -159,6 +161,14 @@ export function useMatchFlow(active: boolean, askForLogin: () => void) {
     setEmail(null);
   };
 
+  /** Delete the account or guest visit, and everything the server knows about the person. */
+  const erase = async () => {
+    if (!session) return;
+    await deletePerson(session.token);
+    setSession(null); // there is nothing left to sign out of
+    forget();
+  };
+
   /** The years of experience, as the person says them. null: "I'd rather not say". */
   const setYears = async (years: number | null) => {
     if (!login || !resume) return;
@@ -176,7 +186,7 @@ export function useMatchFlow(active: boolean, askForLogin: () => void) {
     matches: answer.data?.resume_id === resume?.id ? answer.data : undefined,
     loading: answer.loading, slow: answer.slow, problem: answer.error, retry: answer.retry,
     limit, showMore: () => list && setMore({ list, limit: Math.min(limit * 2, MOST) }),
-    run, back, forget, setYears,
+    run, back, forget, erase, setYears, openDialog,
     showMatches: () => { setEditing(false); setFile(null); },
     dismissError: () => setError(null),
   };

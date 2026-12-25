@@ -24,8 +24,9 @@ aren't listed in the Swagger docs.
 
 | What | Limit |
 |------|-------|
-| Log in, sign up | 10 a minute, each |
+| Log in (also with a link from an email), sign up | 10 a minute, each |
 | Wrong passwords for one email | 10 in 15 minutes |
+| Links sent to one email address | 5 an hour |
 | Guest visits | 20 a minute |
 | Uploads | 6 a minute, 10 MB each |
 | Matching, alerts | 30 a minute, each |
@@ -63,6 +64,16 @@ same in both cases. Other logins of the same person stay valid.
 ### `POST /api/auth/logout`  🔒
 Ends the login whose token is sent. `204`.
 
+### `POST /api/auth/forgot-password`
+`{ "email": "you@example.com" }` sends a link for choosing a new password. The answer is
+always `202`, also when nobody has this address, so it tells nothing about who has an
+account. `409` when the server can't send emails (`email_alerts` in `/api/health`).
+
+### `POST /api/auth/reset-password`
+`{ token, password }` with the token from that link sets the new password and logs in
+(`200 → { …, access_token }`). All other logins of this person end. The link works once,
+and for one hour; after that the answer is `422`.
+
 ---
 
 ## Candidates
@@ -79,6 +90,10 @@ address.
 
 ### `GET /api/candidates/me`  🔒
 Returns the authenticated candidate. `401` without a valid token.
+
+### `DELETE /api/candidates/me`  🔒
+Deletes the person, an account or a guest, with all their résumés, alerts and logins.
+`204`. There is no way back.
 
 ---
 

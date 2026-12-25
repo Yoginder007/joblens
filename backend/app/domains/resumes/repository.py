@@ -30,3 +30,9 @@ class ResumeRepository:
                 Resume.status == "ready",
             ).order_by(Resume.created_at.desc()).limit(1)
         )
+
+    def waiting_files(self, candidate_id: uuid.UUID) -> list[str]:
+        """Uploads of this person that haven't been read, and deleted, yet."""
+        return list(self.db.scalars(
+            select(Resume.file_path).where(Resume.candidate_id == candidate_id, Resume.file_path != "")
+        ))

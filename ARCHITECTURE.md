@@ -132,7 +132,9 @@ memory, time, pages and text: a harmful file only stops itself, not the server.
 
 **Whose data?** An email typed into the guest form proves nothing, so it never opens
 an existing record: each visit gets a new one. Only a password, or the token of
-that very visit, does.
+that very visit, does. A forgotten password is replaced with a signed link sent to the
+account's address: it works once, for an hour, and ends all other logins. Deleting the
+person deletes their résumés, alerts and logins with them.
 
 ## 5. The refresh
 

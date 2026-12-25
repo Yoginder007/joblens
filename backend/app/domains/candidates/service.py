@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.database import SessionLocal
 from app.core.exceptions import AuthError, ConflictError, UnavailableError, ValidationError
 from app.core.ratelimit import failed_logins, mails_per_address
 from app.core.security import (
@@ -21,12 +22,15 @@ from app.core.security import (
 from app.domains.candidates.models import Candidate, Login
 from app.domains.candidates.repository import CandidateRepository
 from app.domains.candidates.schemas import CandidateCreate, LoginRequest, SignupRequest
+from app.domains.resumes.repository import ResumeRepository
+from app.domains.resumes.service import delete_file
 from app.services.email import button, send_email
 
 logger = logging.getLogger(__name__)
 
 LOGIN_LIFETIME = timedelta(days=30)
 CONFIRM_WITHIN = timedelta(days=7)
+RESET_WITHIN = timedelta(hours=1)
 
 
 class CandidateService:
@@ -81,39 +85,50 @@ class CandidateService:
         self.repo.delete_login(token)
         self.db.commit()
 
-    # ── Confirming the email address ─────────────────────────────────────────
+    def delete(self, person: Candidate) -> None:
+        """Delete a person and all that is theirs: logins, résumés and alerts."""
+        files = ResumeRepository(self.db).waiting_files(person.id)
+        self.db.delete(person)  # the database deletes the rest with them
+        self.db.commit()
+        for path in files:
+            delete_file(path)
+
+    # ── Links in emails ──────────────────────────────────────────────────────
     def send_confirmation(self, person: Candidate) -> None:
         """Email a link that proves this address belongs to the person."""
-        token = make_link_token("confirm", person.id, person.email, CONFIRM_WITHIN)
-        link = f"{get_settings().site_url}/email#confirm={token}"
-        intro = "Please confirm that this is your email address. After that, your job alerts can reach you."
-        outro = f"The link works for {CONFIRM_WITHIN.days} days. If you didn't ask for this, just ignore this email."
-        self._send(
-            person.email, "Confirm your email for JobLens",
-            text=f"{intro}\n\n{link}\n\n{outro}",
-            body=f"<p>{html.escape(intro)}</p>{button('Confirm my email', link)}"
-                 f'<p style="color:#666;font-size:12px;">{html.escape(outro)}</p>',
+        address = person.email
+        token = make_link_token("confirm", person.id, address, CONFIRM_WITHIN)
+        allow_email(address)
+        self.db.commit()  # frees the connection while the mail server answers
+        sent = _send_link(
+            address, "Confirm your email for JobLens",
+            "Please confirm that this is your email address. After that, your job alerts can reach you.",
+            "Confirm my email", f"confirm={token}",
+            f"The link works for {CONFIRM_WITHIN.days} days. If you didn't ask for this, just ignore this email.",
         )
+        if not sent:
+            raise UnavailableError("We couldn't send an email to your address. Please try again later.")
 
     def confirm_email(self, token: str) -> None:
-        person_id = link_token_person(token)
-        person = person_id and self.db.get(Candidate, person_id)
-        if not person or not check_link_token("confirm", token, person.email):
-            raise ValidationError("This link has expired. Please ask for a new one.")
+        person = self._person_from_link("confirm", token, "email")
         if person.email_confirmed_at is None:
             person.email_confirmed_at = datetime.now(timezone.utc)
             self.db.commit()
 
-    def _send(self, address: str, subject: str, text: str, body: str) -> None:
-        if not get_settings().email_enabled:
-            raise ConflictError("This server can't send emails yet.")
-        mails_per_address.hit(address)
-        self.db.commit()  # frees the connection while the mail server answers
-        try:
-            send_email(address, subject, text, body)
-        except (OSError, ValueError) as problem:  # smtplib's errors are OSErrors
-            logger.warning("Email couldn't be sent: %s", problem)
-            raise UnavailableError("We couldn't send an email to your address. Please try again later.") from None
+    def reset_password(self, token: str, password: str) -> tuple[Candidate, str]:
+        """Set a new password with the link from our email. It ends all other logins."""
+        account = self._person_from_link("reset", token, "password_hash")
+        account.password_hash = hash_password(password)
+        self.repo.delete_logins(account.id)
+        return self._sign_in(account)
+
+    def _person_from_link(self, purpose: str, token: str, state: str) -> Candidate:
+        """``state``: the field that must not have changed since the link was sent."""
+        person_id = link_token_person(token)
+        person = person_id and self.db.get(Candidate, person_id)
+        if not person or not check_link_token(purpose, token, getattr(person, state) or ""):
+            raise ValidationError("This link has expired. Please ask for a new one.")
+        return person
 
     def _sign_in(self, candidate: Candidate) -> tuple[Candidate, str]:
         token = generate_token()
@@ -125,3 +140,47 @@ class CandidateService:
         ))
         self.db.commit()
         return candidate, token
+
+
+def allow_email(address: str) -> None:
+    """Refuse when we can't send any, or have sent this address enough for now."""
+    if not get_settings().email_enabled:
+        raise ConflictError("This server can't send emails yet.")
+    mails_per_address.hit(address)
+
+
+def send_password_reset(email: str) -> None:
+    """Email a link for a new password, if this address has an account.
+
+    Runs after the request has been answered. So neither the answer nor the time
+    it takes tells a stranger who has an account.
+    """
+    with SessionLocal() as db:
+        account = CandidateRepository(db).get_account(email)
+        if account is None:
+            return
+        token = make_link_token("reset", account.id, account.password_hash, RESET_WITHIN)
+    _send_link(
+        email, "Choose a new password for JobLens",
+        "Somebody, hopefully you, wants to choose a new password for your JobLens account.",
+        "Choose a new password", f"reset={token}",
+        "The link works once, and for one hour. If it wasn't you, just ignore this email: your password stays the same.",
+    )
+
+
+def _send_link(address: str, subject: str, intro: str, label: str, link: str, outro: str) -> bool:
+    """An email with one button. ``link``: what follows ``/email#`` in the address.
+
+    A server never sees that part, so it can't end up in a log.
+    """
+    url = f"{get_settings().site_url}/email#{link}"
+    body = (
+        f"<p>{html.escape(intro)}</p>{button(label, url)}"
+        f'<p style="color:#666;font-size:12px;">{html.escape(outro)}</p>'
+    )
+    try:
+        send_email(address, subject, f"{intro}\n\n{url}\n\n{outro}", body)
+    except (OSError, ValueError) as problem:  # smtplib's errors are OSErrors
+        logger.warning("Email couldn't be sent: %s", problem)
+        return False
+    return True

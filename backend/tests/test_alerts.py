@@ -12,7 +12,6 @@ import pytest
 from sqlalchemy import select, update
 
 from app.core import ratelimit, security
-from app.core.config import get_settings
 from app.domains.candidates.models import Candidate
 from app.domains.resumes.models import Resume
 from app.domains.subscriptions import service
@@ -20,21 +19,7 @@ from app.domains.subscriptions.models import AlertDelivery, Subscription
 from app.domains.subscriptions.repository import SubscriptionRepository
 from app.domains.subscriptions.service import SubscriptionService
 from app.services import webhook
-from tests.mailserver import MailServer
-
-
-@pytest.fixture
-def inbox(monkeypatch):
-    """Switches email on, with a server that keeps what it receives."""
-    with MailServer() as server:
-        for name, value in {
-            "SMTP_HOST": "127.0.0.1", "SMTP_PORT": server.port, "SMTP_USE_TLS": False,
-            "SMTP_FROM": "JobLens <alerts@joblens.example>", "SITE_URL": "https://site.example",
-            "RENDER_EXTERNAL_URL": "https://api.example",
-        }.items():
-            monkeypatch.setattr(get_settings(), name, value)
-        ratelimit.mails_per_address._hits.clear()
-        yield server
+from tests.mailserver import text_of
 
 
 @pytest.fixture
@@ -61,12 +46,8 @@ def _run(db) -> dict:
     return SubscriptionService(db).run_due()
 
 
-def _text(message, kind: str = "plain") -> str:
-    return message.get_body((kind,)).get_content().replace("\r\n", "\n")
-
-
 def _titles(message) -> list[str]:
-    return re.findall(r"Backend Engineer \d+", _text(message))
+    return re.findall(r"Backend Engineer \d+", text_of(message))
 
 
 # ── Creating ─────────────────────────────────────────────────────────────────
@@ -89,7 +70,7 @@ def test_an_address_gets_alerts_only_after_its_owner_confirms(client, db, inbox,
 
     [mail] = inbox.received
     assert mail["To"] == "asha@example.com"
-    token = re.search(r"https://site\.example/email#confirm=(\S+)", _text(mail))[1]
+    token = re.search(r"https://site\.example/email#confirm=(\S+)", text_of(mail))[1]
     assert client.post("/api/auth/confirm-email", json={"token": token + "x"}).status_code == 422
     assert client.post("/api/auth/confirm-email", json={"token": token}).status_code == 204
     assert client.get("/api/subscriptions", headers=me).json()[0]["confirmed"] is True
@@ -99,7 +80,7 @@ def test_an_address_gets_alerts_only_after_its_owner_confirms(client, db, inbox,
 def test_a_confirmation_link_ends_and_belongs_to_one_address(client, db, inbox, person, monkeypatch):
     me, _ = person
     assert client.post("/api/auth/confirm-email/send", headers=me).status_code == 204
-    token = re.search(r"#confirm=(\S+)", _text(inbox.received[0]))[1]
+    token = re.search(r"#confirm=(\S+)", text_of(inbox.received[0]))[1]
     with monkeypatch.context() as later:
         now = security.time.time
         later.setattr(security.time, "time", lambda: now() + 8 * 86400)
@@ -181,7 +162,7 @@ def test_the_email(db, inbox, alert, add_jobs):
     assert mail["Subject"] == "2 new jobs for you"
     assert mail["From"] == "JobLens <alerts@joblens.example>"
     assert mail["Date"] and mail["Message-ID"].endswith("@joblens.example>")
-    text, page = _text(mail), _text(mail, "html")
+    text, page = text_of(mail), text_of(mail, "html")
     assert "C++ <Engineer>\nAcme · Pune, India · " in text
     assert "https://jobs.example/?a=1&b=2" in text
     assert "C++ &lt;Engineer&gt;" in page and "https://jobs.example/?a=1&amp;b=2" in page

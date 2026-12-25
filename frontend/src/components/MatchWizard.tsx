@@ -145,6 +145,10 @@ function GuestFields({ match }: { match: MatchFlow }) {
           <button type="button" onClick={match.forget} className="py-1 font-semibold text-foreground hover:underline">
             Not you? Start fresh
           </button>
+          {" · "}
+          <button type="button" onClick={() => match.openDialog("delete")} className="py-1 font-semibold text-foreground hover:underline">
+            Delete my data
+          </button>
         </p>
       )}
     </div>

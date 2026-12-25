@@ -1,13 +1,18 @@
-"""Accounts and guests: sign up, log in, log out, and who can see what."""
+"""Accounts and guests: sign up, log in, log out, new password, delete, and who can see what."""
 import hashlib
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
+from app.core import security
 from app.core.security import hash_password, needs_rehash, verify_password
 from app.domains.candidates.models import Candidate, Login
 from app.domains.candidates.repository import CandidateRepository
+from app.domains.resumes.models import Resume
+from app.domains.subscriptions.models import AlertDelivery, Subscription
+from tests.mailserver import text_of
 
 PASSWORD = "correct horse battery"
 
@@ -114,6 +119,117 @@ def test_logins_end_after_their_last_day(client, db, signup, login):
 def test_me_needs_a_login(client):
     assert client.get("/api/candidates/me").status_code == 401
     assert client.get("/api/candidates/me", headers={"Authorization": "Bearer made-up"}).status_code == 401
+
+
+# ── Forgotten password ───────────────────────────────────────────────────────
+
+@pytest.fixture
+def forgot(client):
+    def send(email="ravi@example.com"):
+        return client.post("/api/auth/forgot-password", json={"email": email})
+    return send
+
+
+@pytest.fixture
+def reset(client):
+    def send(token, password="a brand new one"):
+        return client.post("/api/auth/reset-password", json={"token": token, "password": password})
+    return send
+
+
+def _token(mail) -> str:
+    return re.search(r"https://site\.example/email#reset=(\S+)", text_of(mail))[1]
+
+
+def test_a_new_password_by_email(client, inbox, signup, login, forgot, reset):
+    before = bearer(signup())
+    assert forgot("Ravi@Example.com").status_code == 202
+    [mail] = inbox.received
+    assert mail["To"] == "ravi@example.com"
+    assert _token(mail) in text_of(mail, "html")
+
+    assert reset(_token(mail), "short").status_code == 422  # and the link still works
+    now = reset(_token(mail))
+    assert now.status_code == 200
+    assert client.get("/api/candidates/me", headers=bearer(now)).json()["email"] == "ravi@example.com"
+    assert client.get("/api/candidates/me", headers=before).status_code == 401  # whoever that was
+    assert login().status_code == 401
+    assert login(password="a brand new one").status_code == 200
+
+
+def test_a_reset_link_works_once_and_for_an_hour(client, inbox, signup, login, forgot, reset, monkeypatch):
+    signup()
+    forgot()
+    forgot()
+    first, second = map(_token, inbox.received)
+    with monkeypatch.context() as later:
+        now = security.time.time
+        later.setattr(security.time, "time", lambda: now() + 3601)
+        assert reset(first).status_code == 422
+    assert reset(first).status_code == 200
+    for void in (first, second):
+        assert reset(void, "yet another one").status_code == 422
+    assert login(password="a brand new one").status_code == 200
+
+
+def test_links_are_only_good_for_what_they_were_sent_for(client, inbox, signup, forgot, reset):
+    me = bearer(signup())
+    client.post("/api/auth/confirm-email/send", headers=me)
+    forgot()
+    confirm = re.search(r"#confirm=(\S+)", text_of(inbox.received[0]))[1]
+    assert reset(confirm).status_code == 422
+    assert client.post("/api/auth/confirm-email", json={"token": _token(inbox.received[1])}).status_code == 422
+
+
+def test_forgot_password_does_not_tell_who_has_an_account(client, inbox, guest, signup, forgot, limits_on):
+    signup()
+    guest("visitor@example.com")
+    for email in ("ravi@example.com", "visitor@example.com", "nobody@example.com"):
+        reply = forgot(email)
+        assert (reply.status_code, reply.content) == (202, b"null"), email
+    assert [mail["To"] for mail in inbox.received] == ["ravi@example.com"]
+    # The limit per address counts for unknown ones too, and a mail server that fails isn't mentioned.
+    assert [forgot("nobody@example.com").status_code for _ in range(5)] == [202] * 4 + [429]
+    inbox.refuse = True
+    assert forgot().status_code == 202
+
+
+def test_no_reset_without_a_mail_server(forgot, signup):
+    signup()
+    assert forgot().status_code == 409
+
+
+# ── Deleting ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("account", [False, True])
+def test_deleting_takes_everything_along(client, db, person, signup, login, tmp_path, account):
+    me, resume_id = person
+    if account:
+        me = bearer(signup("asha@example.com", headers=me))
+    signup("other@example.com")
+    waiting = tmp_path / "waiting.pdf"
+    waiting.write_bytes(b"%PDF-")
+    owner = db.scalar(select(Resume.candidate_id))
+    db.add(Resume(candidate_id=owner, file_name="next.pdf", file_path=str(waiting), status="pending"))
+    alert = Subscription(
+        candidate_id=owner, resume_id=db.scalar(select(Resume.id)), filters={}, min_score=0,
+        frequency="daily", channel="email",
+    )
+    db.add(alert)
+    db.flush()
+    db.add(AlertDelivery(subscription_id=alert.id, channel="email", status="sent", job_ids=[]))
+    db.commit()
+
+    assert client.delete("/api/candidates/me").status_code == 401
+    assert client.delete("/api/candidates/me", headers=me).status_code == 204
+    assert client.get("/api/candidates/me", headers=me).status_code == 401
+    assert login("asha@example.com").status_code == 401
+    assert not waiting.exists()
+    db.expire_all()
+    left = {table: db.scalar(select(func.count()).select_from(table)) for table in (Resume, Subscription, AlertDelivery)}
+    assert set(left.values()) == {0}
+    assert db.scalars(select(Candidate.email)).all() == ["other@example.com"]
+    assert db.scalar(select(func.count()).select_from(Login)) == 1
 
 
 # ── Guests ───────────────────────────────────────────────────────────────────

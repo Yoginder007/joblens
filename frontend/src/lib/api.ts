@@ -225,6 +225,16 @@ export function logout(token: string): Promise<void> {
   return call("/api/auth/logout", { method: "POST", token });
 }
 
+/** Ask for an email with a link. The answer is the same when nobody has this address. */
+export function forgotPassword(email: string): Promise<void> {
+  return call("/api/auth/forgot-password", { method: "POST", json: { email } });
+}
+
+/** Delete the account or guest visit, with its résumés and alerts. */
+export function deletePerson(token: string): Promise<void> {
+  return call("/api/candidates/me", { method: "DELETE", token });
+}
+
 // ── Résumés ──────────────────────────────────────────────────────────────────
 
 export function uploadResume(token: string, file: File, signal?: AbortSignal): Promise<Resume> {
@@ -344,7 +354,12 @@ export function confirmEmail(linkToken: string): Promise<void> {
   return call("/api/auth/confirm-email", { method: "POST", json: { token: linkToken } });
 }
 
-/** Send that link again. */
+/** Set a new password with the token of the link, and log in. */
+export function resetPassword(linkToken: string, password: string): Promise<NewLogin> {
+  return call("/api/auth/reset-password", { method: "POST", json: { token: linkToken, password } });
+}
+
+/** Send the link for confirming the address again. */
 export function sendConfirmation(token: string): Promise<void> {
   return call("/api/auth/confirm-email/send", { method: "POST", token });
 }
