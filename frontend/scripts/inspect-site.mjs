@@ -9,16 +9,20 @@
  * Reusable across projects — this is how you "scrape a frontend for inspiration":
  *   node scripts/inspect-site.mjs https://example.com mysite
  *
+ * A second run with the same name replaces the first one's folder.
+ *
  * Output → frontend/.inspect/<label>/  (report.json + report.md + *.png)
  * Stylesheets are fetched directly (not via sheet.cssRules) to dodge CORS.
  */
-import { chromium } from "playwright";
+import { chromium } from "@playwright/test";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import config from "../playwright.config.ts";
 
 const URL = process.argv[2] || "https://example.com/";
 const LABEL = process.argv[3] || "site";
+if (!/^[\w-]+$/.test(LABEL)) throw new Error("The name can only have letters, digits, - and _.");
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", ".inspect", LABEL);
 
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844 } };
@@ -84,7 +88,7 @@ function distillCss(css) {
 async function run() {
   await rm(OUT, { recursive: true, force: true });
   await mkdir(OUT, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: config.use?.channel });
   const report = { url: URL, capturedAt: new Date().toISOString(), themes: {} };
 
   // Fetch + distill stylesheets once (theme-independent) using a throwaway context.

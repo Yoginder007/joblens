@@ -26,4 +26,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(f"UPDATE jobs SET is_active = true WHERE {_SAMPLE_ROWS}")
+    """Nothing: these jobs never existed, so they stay hidden."""

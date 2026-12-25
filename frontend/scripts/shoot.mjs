@@ -1,118 +1,74 @@
 // @ts-check
 /**
- * JobLens screenshot harness for visual checks across themes + breakpoints.
+ * Pictures of the pages in both themes, on a phone, a tablet and a desktop, to look them
+ * through. The site and the API have to be running (see CONTRIBUTING.md).
  *
- * Assumes `npm run dev` is already serving the app (default http://localhost:3000)
- * and, for real data, the backend is up on :8000. Writes PNGs to `frontend/.shots/`
- * which you can open and review. Captures both themes across
- * mobile / tablet / desktop, plus a few interaction states.
- *
- *   node scripts/shoot.mjs                  # all states, both themes, 3 viewports
- *   BASE_URL=http://localhost:3000 node scripts/shoot.mjs
- *   SHOT=browse THEME=dark VP=desktop node scripts/shoot.mjs   # filter
- *
- * Reduced-motion is emulated so frames are stable (no half-played animations).
+ *   node scripts/shoot.mjs                                     all of them → frontend/.shots/
+ *   SHOT=matches THEME=dark VP=mobile node scripts/shoot.mjs   some of them
+ *   node scripts/shoot.mjs --readme                            those in the README → docs/screenshots/
  */
-import { chromium } from "playwright";
 import { mkdir, rm } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { chromium } from "@playwright/test";
+import { findMatches } from "../e2e/steps.ts";
+import config from "../playwright.config.ts";
 
-const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
-const OUT = join(dirname(fileURLToPath(import.meta.url)), "..", ".shots");
+const README = process.argv.includes("--readme");
+const OUT = join(import.meta.dirname, README ? "../../docs/screenshots" : "../.shots");
 
 const VIEWPORTS = {
   mobile: { width: 390, height: 844 },
   tablet: { width: 834, height: 1112 },
   desktop: { width: 1440, height: 900 },
 };
-const THEMES = ["light", "dark"];
 
-// Each "shot" navigates to a state and screenshots it. `prepare` runs after the
-// page settles (e.g. click a tab/open a modal). Keep selectors text-based so they
-// survive class churn. `fullPage` captures beyond the fold where useful.
+/** The way to each picture. @type {Record<string, (page: import("@playwright/test").Page) => Promise<unknown>>} */
 const SHOTS = {
-  browse: {
-    path: "/",
-    fullPage: true,
-    async prepare() {},
+  browse: (page) => page.goto("/"),
+  filters: async (page) => {
+    await page.goto("/?roles=Backend&roles=Data&experience_min=3&experience_max=5");
+    await page.getByRole("button", { name: "More filters" }).click();
   },
-  "match-configure": {
-    path: "/",
-    fullPage: true,
-    async prepare(page) {
-      await page.getByRole("button", { name: /Match My Resume/i }).click();
-      await page.waitForTimeout(500);
-    },
-  },
-  "auth-modal": {
-    path: "/",
-    fullPage: false,
-    async prepare(page) {
-      // UserMenu exposes a Log in / Sign in trigger; open it then the modal.
-      const trigger = page.getByRole("button", { name: /log ?in|sign ?in|account/i }).first();
-      if (await trigger.count()) {
-        await trigger.click().catch(() => {});
-        await page.waitForTimeout(400);
-      }
-    },
+  match: (page) => page.goto("/match"),
+  matches: (page) => findMatches(page, { name: "Asha Test", email: "asha@example.com" }, "?roles=Backend&roles=Full-Stack"),
+  login: async (page) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Log in" }).click();
   },
 };
 
-const want = {
-  shot: process.env.SHOT,
-  theme: process.env.THEME,
-  vp: process.env.VP,
-};
-const pick = (val, key) => !want[key] || want[key] === val;
+/** @param {string} name @param {string[]} all @param {string} inReadme */
+function chosen(name, all, inReadme) {
+  const wanted = process.env[name] ?? (README ? inReadme : undefined);
+  return all.filter((one) => !wanted || wanted.split(",").includes(one));
+}
 
-async function run() {
-  await rm(OUT, { recursive: true, force: true });
-  await mkdir(OUT, { recursive: true });
-
-  const browser = await chromium.launch();
-  let count = 0;
-  const failures = [];
-
-  for (const theme of THEMES) {
-    if (!pick(theme, "theme")) continue;
-    for (const [vpName, viewport] of Object.entries(VIEWPORTS)) {
-      if (!pick(vpName, "vp")) continue;
-
-      const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
-      // Set the theme before any app script runs (next-themes reads localStorage).
-      await context.addInitScript((t) => {
-        try { localStorage.setItem("theme", t); } catch {}
-      }, theme);
+if (!README) await rm(OUT, { recursive: true, force: true });
+await mkdir(OUT, { recursive: true });
+const browser = await chromium.launch({ channel: config.use?.channel });
+for (const theme of chosen("THEME", ["light", "dark"], "light")) {
+  for (const size of chosen("VP", Object.keys(VIEWPORTS), "desktop")) {
+    for (const shot of chosen("SHOT", Object.keys(SHOTS), "browse,filters,matches")) {
+      const context = await browser.newContext({
+        baseURL: process.env.BASE_URL ?? config.use?.baseURL,
+        viewport: VIEWPORTS[/** @type {keyof typeof VIEWPORTS} */ (size)],
+        deviceScaleFactor: README ? 2 : 1,
+        reducedMotion: "reduce",
+      });
+      await context.addInitScript((name) => localStorage.setItem("theme", name), theme);
       const page = await context.newPage();
-
-      for (const [shotName, shot] of Object.entries(SHOTS)) {
-        if (!pick(shotName, "shot")) continue;
-        const label = `${shotName}-${vpName}-${theme}`;
-        try {
-          await page.goto(BASE_URL + shot.path, { waitUntil: "networkidle", timeout: 30000 });
-          await page.waitForTimeout(900); // settle layout + data
-          await shot.prepare(page);
-          await page.waitForTimeout(400);
-          const file = join(OUT, `${label}.png`);
-          await page.screenshot({ path: file, fullPage: shot.fullPage });
-          count++;
-          console.log(`✓ ${label}`);
-        } catch (err) {
-          failures.push(`${label}: ${err.message}`);
-          console.log(`✗ ${label} — ${err.message}`);
-        }
+      const path = join(OUT, README ? `${shot}.png` : `${shot}-${size}-${theme}.png`);
+      try {
+        await SHOTS[shot](page);
+        await page.waitForLoadState("networkidle");
+        await page.screenshot({ path, fullPage: !README && shot !== "login" });
+        console.log(path);
+      } catch (e) {
+        console.error(`${path}: ${e}`);
+        process.exitCode = 1;
       }
       await context.close();
     }
   }
-
-  await browser.close();
-  console.log(`\n${count} screenshots → ${OUT}`);
-  if (failures.length) {
-    console.log(`${failures.length} failed:`);
-    for (const f of failures) console.log("  - " + f);
-  }
 }
-
-run().catch((e) => { console.error(e); process.exit(1); });
+await browser.close();

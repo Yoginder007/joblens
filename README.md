@@ -18,17 +18,17 @@
 
 ## Screenshots
 
-**Browse — LinkedIn-style split view over live software roles**
+**Browse: every open job, with its details beside the list**
 
-![Browse view: job list with sticky detail pane](docs/screenshots/browse.png)
+![The list of open jobs with a search field, and the details of the chosen job](docs/screenshots/browse.png)
 
-**Adaptive filters — role taxonomy with live counts, removable pills, live result count**
+**Filters that say how many jobs are behind each choice**
 
-![Advanced filters: role chips with counts and active-filter pills](docs/screenshots/filters.png)
+![Filters for role, experience, work model and job type with their numbers](docs/screenshots/filters.png)
 
-**Match wizard — Amazon-style facets with a live "N jobs match" preview**
+**Matches: a score for each job, the skills you have, and the ones it asks for besides**
 
-![Match wizard preferences: match mode, role chips, experience presets](docs/screenshots/match-wizard.png)
+![The matches for a résumé, best first, with scores and skills](docs/screenshots/matches.png)
 
 ---
 
