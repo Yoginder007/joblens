@@ -230,8 +230,10 @@ def _company(name: Any) -> str:
     return name if name.lower() not in ("", "unknown") else "Company not named"
 
 
-_ADZUNA_PAGE = 50
 _ADZUNA_PAGES = 4
+# Adzuna's own filter for companies answers HTTP 400 to nearly every name, even to "Google". So
+# we look for the name in the text, and keep what the company itself has posted.
+_ADZUNA_COMPANY = {"what_or": "engineer developer", "max_days_old": 60}
 _CURRENCY = {"in": "INR", "us": "USD", "gb": "GBP", "ca": "CAD", "au": "AUD", "sg": "SGD", "de": "EUR", "fr": "EUR"}
 _COUNTRY = {"in": INDIA}
 # Adzuna marks its times as UTC, but jobs in India were "posted" up to five hours after we
@@ -243,12 +245,16 @@ def _adzuna(portal: Portal) -> Reading:
     """The newest software jobs, and searches for large employers without a public board."""
     settings = get_settings()
 
-    def search(page: int, per_page: int, **what: str) -> list[dict]:
+    def search(page: int, what: dict) -> list[dict]:
         address = f"https://api.adzuna.com/v1/api/jobs/{settings.ADZUNA_COUNTRY}/search/{page}"
         return _list(portal.name, _get(portal.name, address, params={
             "app_id": settings.ADZUNA_APP_ID, "app_key": settings.ADZUNA_APP_KEY,
-            "results_per_page": per_page, "category": "it-jobs", "sort_by": "date", **what,
+            "results_per_page": 50, "category": "it-jobs", "sort_by": "date", **what,
         }), "results")
+
+    def company(job: dict) -> str:
+        named = job.get("company")
+        return _company(named.get("display_name") if isinstance(named, dict) else None)
 
     def to_job(job: dict) -> JobCreate:
         # Some pay is only Adzuna's own estimate.
@@ -256,7 +262,7 @@ def _adzuna(portal: Portal) -> Reading:
         low, high = (_pay(job.get(name)) if stated else None for name in ("salary_min", "salary_max"))
         return JobCreate(
             source_id=f"ADZ-{_id(job['id'])}", title=_line(strip_html(job["title"])),
-            company=_company((job.get("company") or {}).get("display_name")),
+            company=company(job),
             job_url=job["redirect_url"],
             location=_found_in(_COUNTRY.get(settings.ADZUNA_COUNTRY, ""), (job.get("location") or {}).get("display_name")),
             description=job.get("description") or "",
@@ -268,16 +274,21 @@ def _adzuna(portal: Portal) -> Reading:
         )
 
     # If the very first search fails, Adzuna can't be reached at all: let that error through.
-    found = {job.get("id"): job for job in search(1, _ADZUNA_PAGE, what="software engineer")}
-    searches = [(page, _ADZUNA_PAGE, {"what": "software engineer"}) for page in range(2, _ADZUNA_PAGES + 1)]
-    searches += [(1, 25, {"company": name, "what": "engineer"}) for name in settings.adzuna_target_companies]
+    newest = {"what": "software engineer"}
+    found = {job.get("id"): job for job in search(1, newest)}
+    searches = [(page, newest) for page in range(2, _ADZUNA_PAGES + 1)]
+    searches += [(1, {"what_phrase": name, **_ADZUNA_COMPANY}) for name in settings.adzuna_target_companies]
     failed = 0
-    for page, per_page, what in searches:
+    for page, what in searches:
         try:
-            found |= {job.get("id"): job for job in search(page, per_page, **what)}
+            jobs = search(page, what)
         except SourceError as error:
             failed += 1
             logger.warning("Adzuna, %s, page %d: %s", what, page, error)
+            continue
+        if name := what.get("what_phrase"):
+            jobs = [job for job in jobs if re.search(rf"\b{re.escape(name)}\b", company(job), re.IGNORECASE)]
+        found |= {job.get("id"): job for job in jobs}
     problem = f"{failed} of {len(searches) + 1} searches failed" if failed else None
     return _translate(found.values(), to_job, problem=problem)
 

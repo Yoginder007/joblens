@@ -95,8 +95,8 @@ class Settings(BaseSettings):
     ADZUNA_APP_ID: str = ""
     ADZUNA_APP_KEY: str = ""
     ADZUNA_COUNTRY: str = "in"  # ISO country for the Adzuna endpoint
-    # Big Indian employers with no public ATS API — their postings are pulled
-    # via Adzuna company-targeted queries instead (comma-separated).
+    # Big Indian employers without a public board. Adzuna is searched for each name, and what
+    # the company itself has posted there is kept (comma-separated).
     ADZUNA_TARGET_COMPANIES: str = (
         "Flipkart,Myntra,Swiggy,Zomato,Zepto,Ola,Lenskart,Nykaa,"
         "Zoho,Freshworks,ShareChat,Urban Company,BigBasket,"

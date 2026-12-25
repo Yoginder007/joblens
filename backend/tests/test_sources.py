@@ -192,6 +192,22 @@ def test_adzuna(adzuna):
     assert first.posted_date.isoformat() == "2026-10-01T02:30:00+00:00"  # 08:00 in India
 
 
+def test_adzuna_finds_what_a_company_has_posted_itself(adzuna):
+    """Its own filter for companies refused 15 of our 16 names, so the name is looked for in the text."""
+    def answer(options: dict) -> dict:
+        assert "company" not in options["params"]
+        return {"results": [
+            _adzuna_job(1), _adzuna_job(2, company={"display_name": "ZOHO CORP."}),
+            _adzuna_job(3, company={"display_name": "Agency for Zohopartners"}), _adzuna_job(4, company={"display_name": "Weekday AI"}),
+            _adzuna_job(5, company=None), _adzuna_job(6, company="Zoho"), _adzuna_job(7, company={}),
+        ] if options["params"].get("what_phrase") == "Zoho" else []}
+
+    adzuna["/search/"] = answer
+    reading = read(PORTALS["Adzuna"])
+    assert [job.source_id for job in reading.jobs] == ["ADZ-1", "ADZ-2"]
+    assert (reading.problem, reading.skipped) == (None, 0)
+
+
 def test_adzuna_keeps_what_it_has_when_a_search_fails(adzuna):
     adzuna["search/1"] = {"results": [_adzuna_job(1)]}
     adzuna["/search/"] = 500
