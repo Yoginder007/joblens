@@ -91,11 +91,11 @@ def maintenance_stale(days: int = 30):
 
 
 @admin_router.post("/maintenance/alerts")
-def maintenance_alerts(frequency: str = "daily"):
-    """Run all active subscriptions for the given frequency (daily/weekly)."""
-    from app.workers.tasks import run_subscriptions
+def maintenance_alerts():
+    """Send the daily and weekly job alerts that are due. Repeating the call is safe."""
+    from app.workers.tasks import send_alerts
 
-    return run_subscriptions(frequency)
+    return send_alerts()
 
 
 @admin_router.post("/maintenance/backfill-roles")

@@ -1,6 +1,6 @@
 """
-Dialect-aware single-row upsert, shared by ingestion and matching so the
-PostgreSQL / SQLite branch lives in exactly one place.
+Dialect-aware single-row upsert, so the PostgreSQL / SQLite branch lives in
+exactly one place.
 
   - PostgreSQL: ``INSERT ... ON CONFLICT DO UPDATE`` on a named unique constraint
     (race-safe). The ``(xmax = 0)`` trick reports whether the row was inserted.

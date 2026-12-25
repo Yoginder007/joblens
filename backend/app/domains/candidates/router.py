@@ -8,6 +8,7 @@ from app.domains.candidates.models import Candidate
 from app.domains.candidates.schemas import (
     CandidateCreate,
     CandidateResponse,
+    LinkToken,
     LoginRequest,
     LoginResponse,
     SignupRequest,
@@ -57,3 +58,17 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 def logout(token: LoginToken, db: Session = Depends(get_db)):
     """End this login."""
     CandidateService(db).logout(token)
+
+
+@auth_router.post("/confirm-email", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(login_limiter)])
+def confirm_email(payload: LinkToken, db: Session = Depends(get_db)):
+    """Confirm an address with the token from the link we sent there."""
+    CandidateService(db).confirm_email(payload.token)
+
+
+@auth_router.post(
+    "/confirm-email/send", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(login_limiter)]
+)
+def send_confirmation(candidate: CurrentCandidate, db: Session = Depends(get_db)):
+    """Send that link again."""
+    CandidateService(db).send_confirmation(candidate)

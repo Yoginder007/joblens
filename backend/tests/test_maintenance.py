@@ -12,13 +12,6 @@ def test_stale_runs_and_reports(client, admin):
     assert "deactivated" in body
 
 
-def test_alerts_runs_for_each_frequency(client, admin):
-    for freq in ("daily", "weekly"):
-        r = client.post(f"/api/maintenance/alerts?frequency={freq}", headers=admin)
-        assert r.status_code == 200
-        assert r.json()["status"] == "success"
-
-
 def test_ingest_status_gated_and_idle(client, admin):
     assert client.get("/api/ingest/status").status_code in (401, 422)
     r = client.get("/api/ingest/status", headers=admin)

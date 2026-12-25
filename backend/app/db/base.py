@@ -8,8 +8,7 @@ metadata. Order doesn't matter — SQLAlchemy resolves relationships by class na
 from app.core.database import Base  # noqa: F401
 from app.domains.candidates.models import Candidate, Login  # noqa: F401
 from app.domains.ingestion.models import ScrapeRun  # noqa: F401
-from app.domains.jobs.models import Job, JobBoard  # noqa: F401
-from app.domains.matching.models import JobMatch  # noqa: F401
+from app.domains.jobs.models import Job  # noqa: F401
 from app.domains.resumes.models import Resume  # noqa: F401
 from app.domains.subscriptions.models import AlertDelivery, Subscription  # noqa: F401
 
@@ -19,8 +18,6 @@ __all__ = [
     "Login",
     "Resume",
     "Job",
-    "JobBoard",
-    "JobMatch",
     "Subscription",
     "AlertDelivery",
     "ScrapeRun",

@@ -1,16 +1,18 @@
 """
-Job data access. All query logic (scalar filters, pgvector ANN, SQL-side facet
-aggregation) lives here so services stay thin and the DB does the heavy lifting.
+All queries on jobs: filters, counts per filter value, and what the match score needs.
 """
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
 from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.domains.jobs.filters import JobFilters, JobSearch
 from app.domains.jobs.models import Job
 from app.domains.jobs.schemas import FacetCounts
+from app.services.embedding import cosine_similarity
 from app.services.roles import taxonomy_order
 
 # Country → substrings that appear in job locations for that country. Lets a
@@ -31,37 +33,23 @@ COUNTRY_ALIASES: dict[str, list[str]] = {
 # Countries offered in the location dropdown (prefixed so the UI can group them).
 COUNTRY_OPTIONS = ["India", "United States", "United Kingdom", "Canada", "Germany", "Remote"]
 
+# Most jobs that are scored for one person at a time, newest first. Far above today's
+# catalogue; it only keeps a much larger one from filling the memory.
+MAX_SCORED = 3000
 
-@dataclass
-class JobFilters:
-    q: str | None = None
-    location: str | None = None
-    locations: list[str] = field(default_factory=list)  # multi-location (OR)
-    work_model: str | None = None
-    location_type: str | None = None
-    salary_min: int | None = None
-    salary_max: int | None = None
-    experience_min: int = 0
-    experience_max: int | None = None
-    posted_within_days: int | None = None
-    industry: str | None = None
-    job_type: str | None = None
-    role_categories: list[str] = field(default_factory=list)  # taxonomy buckets (OR)
-    sources: list[str] = field(default_factory=list)
-    companies: list[str] = field(default_factory=list)
+
+class JobToScore(NamedTuple):
+    """The few columns that a match score needs, without the long texts."""
+
+    id: uuid.UUID
+    skills: list[str]
+    required_years: int
+    similarity: float | None  # cosine, None when the job or the résumé has no vector
 
 
 class JobRepository:
     def __init__(self, db: Session):
         self.db = db
-
-    def get(self, job_id: uuid.UUID) -> Job | None:
-        return self.db.get(Job, job_id)
-
-    def get_by_source(self, source: str, source_id: str) -> Job | None:
-        return self.db.scalar(
-            select(Job).where(Job.source == source, Job.source_id == source_id)
-        )
 
     # ── Filtering ──────────────────────────────────────────────────────────
     def _apply(self, stmt: Select, f: JobFilters) -> Select:
@@ -71,24 +59,14 @@ class JobRepository:
             stmt = stmt.where(
                 or_(func.lower(Job.title).like(like), func.lower(Job.description).like(like))
             )
-        # Location: single substring OR any-of a multi-location list (OR semantics
-        # so "show jobs in Bangalore OR Pune OR Remote" works). A country name
-        # expands to all its location aliases so "India" matches "…, IND" etc.
-        locs = list(f.locations) if f.locations else ([f.location] if f.location else [])
-        locs = [l.strip() for l in locs if l and l.strip()]
-        if locs:
+        # A country name stands for all its spellings, so "India" also finds "…, IND".
+        if f.location:
             patterns: list[str] = []
-            for l in locs:
-                patterns.extend(COUNTRY_ALIASES.get(l.lower(), [l]))
+            for place in f.location:
+                patterns.extend(COUNTRY_ALIASES.get(place.lower(), [place]))
             stmt = stmt.where(or_(*[Job.location.ilike(f"%{p}%") for p in patterns]))
         if f.work_model:
             stmt = stmt.where(func.lower(Job.work_model) == f.work_model.lower())
-        if f.location_type:
-            lt = f.location_type.lower()
-            if lt == "remote":
-                stmt = stmt.where(or_(Job.is_remote.is_(True), func.lower(Job.work_model) == "remote"))
-            else:
-                stmt = stmt.where(func.lower(Job.work_model) == lt)
         if f.salary_min is not None:
             stmt = stmt.where(or_(Job.salary_max >= f.salary_min, Job.salary_max.is_(None)))
         if f.salary_max is not None:
@@ -106,8 +84,8 @@ class JobRepository:
             stmt = stmt.where(func.lower(Job.industry) == f.industry.lower())
         if f.job_type:
             stmt = stmt.where(func.lower(Job.job_type) == f.job_type.lower())
-        if f.role_categories:
-            stmt = stmt.where(Job.role_category.in_(f.role_categories))
+        if f.roles:
+            stmt = stmt.where(Job.role_category.in_(f.roles))
         if f.sources:
             stmt = stmt.where(func.lower(Job.source).in_([s.lower() for s in f.sources]))
         if f.companies:
@@ -126,14 +104,14 @@ class JobRepository:
         stmt = self._apply(select(func.count()).select_from(Job), f)
         return int(self.db.scalar(stmt) or 0)
 
-    def search(self, f: JobFilters, sort_by: str, limit: int, offset: int) -> list[Job]:
+    def search(self, f: JobSearch) -> list[Job]:
         # Every sort ends on the primary key: a refresh stamps hundreds of rows
         # with the same time, and without a unique last key the order of ties can
         # change between queries, so paging would repeat some jobs and skip others.
         stmt = self._apply(select(Job), f)
-        if sort_by == "salary":
+        if f.sort_by == "salary":
             stmt = stmt.order_by(Job.salary_max.desc().nullslast(), Job.id)
-        elif sort_by == "relevance" and f.q:
+        elif f.sort_by == "relevance" and f.q:
             # Title hits rank above description-only hits, then newest first.
             title_hit = case(
                 (func.lower(Job.title).like(f"%{f.q.lower()}%"), 0), else_=1
@@ -141,56 +119,37 @@ class JobRepository:
             stmt = stmt.order_by(title_hit.asc(), self._posted_col().desc(), Job.id)
         else:
             stmt = stmt.order_by(self._posted_col().desc(), Job.id)
-        return list(self.db.scalars(stmt.offset(offset).limit(limit)))
+        return list(self.db.scalars(stmt.offset(f.offset).limit(f.limit)))
 
-    def recent(self, days: int, source: str | None, location: str | None, limit: int) -> list[Job]:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-        stmt = select(Job).where(Job.is_active.is_(True), self._posted_col() >= cutoff)
-        if source:
-            stmt = stmt.where(Job.source.ilike(f"%{source}%"))
-        if location:
-            stmt = stmt.where(Job.location.ilike(f"%{location}%"))
-        stmt = stmt.order_by(self._posted_col().desc(), Job.id).limit(limit)
-        return list(self.db.scalars(stmt))
+    def by_ids(self, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Job]:
+        return {job.id: job for job in self.db.scalars(select(Job).where(Job.id.in_(list(ids))))}
 
-    def eligible(self, candidate_exp: int, f: JobFilters, limit: int) -> list[Job]:
-        """Jobs the candidate qualifies for (required_experience <= candidate_exp).
+    def to_score(
+        self, f: JobFilters, max_years: int, embedding, since: datetime | None = None
+    ) -> list[JobToScore]:
+        """Every job that passes the filters and asks for at most ``max_years``.
 
-        Ordered by recency BEFORE limiting so the candidate pool is deterministic
-        and meaningful (newest eligible jobs) — without an ORDER BY the DB would
-        return an arbitrary subset, which the caller then ranks by score.
+        ``since`` leaves out jobs that were already there at that time.
         """
-        stmt = self._apply(select(Job), f)
-        stmt = stmt.where(Job.required_experience_years <= candidate_exp)
-        stmt = stmt.order_by(self._posted_col().desc(), Job.id)
-        return list(self.db.scalars(stmt.limit(limit)))
+        has_vector = embedding is not None and len(embedding) > 0
+        on_postgres = self.db.bind.dialect.name == "postgresql"
+        columns = [Job.id, Job.technical_skills, Job.required_experience_years]
+        if has_vector:
+            # Exact distances for all of them. Sorting by distance here would bring in the
+            # vector index, which looks at 40 jobs and applies the filters afterwards.
+            columns.append(Job.embedding.cosine_distance(embedding) if on_postgres else Job.embedding)
 
-    def nearest(self, embedding, candidate_exp: int, f: JobFilters, limit: int) -> list[tuple[Job, float]]:
-        """Nearest jobs the candidate qualifies for, as (job, cosine_distance).
+        stmt = self._apply(select(*columns), f).where(Job.required_experience_years <= max_years)
+        if since is not None:
+            stmt = stmt.where(Job.scraped_at > since)
+        stmt = stmt.order_by(self._posted_col().desc(), Job.id).limit(MAX_SCORED)
 
-        Postgres uses a pgvector ANN index; SQLite scores in Python (dev only).
-        """
-        if self.db.bind.dialect.name == "postgresql":
-            dist = Job.embedding.cosine_distance(embedding).label("distance")
-            stmt = self._apply(select(Job, dist), f)
-            stmt = stmt.where(
-                Job.embedding.isnot(None),
-                Job.required_experience_years <= candidate_exp,
-            ).order_by(dist).limit(limit)
-            return [(row[0], float(row[1])) for row in self.db.execute(stmt).all()]
+        def similarity(last) -> float | None:
+            if not has_vector or last is None:
+                return None
+            return 1.0 - float(last) if on_postgres else cosine_similarity(embedding, last)
 
-        from app.services.embedding import cosine_similarity
-
-        stmt = self._apply(select(Job), f).where(
-            Job.embedding.isnot(None),
-            Job.required_experience_years <= candidate_exp,
-        )
-        scored = [
-            (job, 1.0 - cosine_similarity(list(embedding), list(job.embedding)))
-            for job in self.db.scalars(stmt)
-        ]
-        scored.sort(key=lambda x: x[1])
-        return scored[:limit]
+        return [JobToScore(row[0], row[1] or [], row[2] or 0, similarity(row[-1])) for row in self.db.execute(stmt)]
 
     # ── Facets (aggregated in SQL, not in Python) ────────────────────────────
     def facets(self, f: JobFilters) -> FacetCounts:
@@ -257,8 +216,3 @@ class JobRepository:
             # Taxonomy buckets present in the data, in canonical display order.
             "roles": taxonomy_order(distinct(Job.role_category)),
         }
-
-    # ── Ingestion (race-safe upsert) ─────────────────────────────────────────
-    def add(self, job: Job) -> Job:
-        self.db.add(job)
-        return job

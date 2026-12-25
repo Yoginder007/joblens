@@ -1,6 +1,7 @@
 """Uploading a résumé, following it, and deleting it."""
 import os
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -154,7 +155,8 @@ def test_deleting_a_resume_also_ends_its_alerts(client, db, guest, upload, finis
     me = guest()
     resume_id = upload(me).json()["id"]
     finished(me, resume_id)
-    assert client.post("/api/subscriptions", json={"resume_id": resume_id}, headers=me).status_code == 201
+    db.add(Subscription(candidate_id=db.scalar(select(Resume.candidate_id)), resume_id=uuid.UUID(resume_id)))
+    db.commit()
     assert client.delete(f"/api/resumes/{resume_id}", headers=me).status_code == 204
     assert db.scalars(select(Resume)).all() == []
     assert db.scalars(select(Subscription)).all() == []

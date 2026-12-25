@@ -27,6 +27,8 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging()
     logger.info("Starting %s v%s (%s)", settings.APP_NAME, settings.APP_VERSION, settings.ENVIRONMENT)
+    if settings.RENDER and settings.email_enabled and settings.SMTP_PORT in (25, 465, 587):
+        logger.warning("Render's free plan blocks mail port %s, use SMTP_PORT=2525", settings.SMTP_PORT)
     if settings.is_sqlite:
         # Local dev: no Alembic — create the schema directly.
         from app.core.database import init_db
@@ -69,7 +71,6 @@ def create_app() -> FastAPI:
     from app.domains.health.router import router as health_router
     from app.domains.ingestion.router import admin_router
     from app.domains.ingestion.router import router as portals_router
-    from app.domains.jobs.router import boards_router
     from app.domains.jobs.router import router as jobs_router
     from app.domains.matching.router import router as matching_router
     from app.domains.resumes.router import router as resumes_router
@@ -81,7 +82,6 @@ def create_app() -> FastAPI:
         candidates_router,
         resumes_router,
         jobs_router,
-        boards_router,
         matching_router,
         subscriptions_router,
         portals_router,

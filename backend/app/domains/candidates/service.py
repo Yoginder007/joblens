@@ -1,22 +1,32 @@
+import html
+import logging
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import AuthError, ConflictError
-from app.core.ratelimit import failed_logins
+from app.core.config import get_settings
+from app.core.exceptions import AuthError, ConflictError, UnavailableError, ValidationError
+from app.core.ratelimit import failed_logins, mails_per_address
 from app.core.security import (
+    check_link_token,
     generate_token,
     hash_password,
     hash_token,
+    link_token_person,
+    make_link_token,
     needs_rehash,
     verify_password,
 )
 from app.domains.candidates.models import Candidate, Login
 from app.domains.candidates.repository import CandidateRepository
 from app.domains.candidates.schemas import CandidateCreate, LoginRequest, SignupRequest
+from app.services.email import button, send_email
+
+logger = logging.getLogger(__name__)
 
 LOGIN_LIFETIME = timedelta(days=30)
+CONFIRM_WITHIN = timedelta(days=7)
 
 
 class CandidateService:
@@ -70,6 +80,40 @@ class CandidateService:
     def logout(self, token: str) -> None:
         self.repo.delete_login(token)
         self.db.commit()
+
+    # ── Confirming the email address ─────────────────────────────────────────
+    def send_confirmation(self, person: Candidate) -> None:
+        """Email a link that proves this address belongs to the person."""
+        token = make_link_token("confirm", person.id, person.email, CONFIRM_WITHIN)
+        link = f"{get_settings().site_url}/email#confirm={token}"
+        intro = "Please confirm that this is your email address. After that, your job alerts can reach you."
+        outro = f"The link works for {CONFIRM_WITHIN.days} days. If you didn't ask for this, just ignore this email."
+        self._send(
+            person.email, "Confirm your email for JobLens",
+            text=f"{intro}\n\n{link}\n\n{outro}",
+            body=f"<p>{html.escape(intro)}</p>{button('Confirm my email', link)}"
+                 f'<p style="color:#666;font-size:12px;">{html.escape(outro)}</p>',
+        )
+
+    def confirm_email(self, token: str) -> None:
+        person_id = link_token_person(token)
+        person = person_id and self.db.get(Candidate, person_id)
+        if not person or not check_link_token("confirm", token, person.email):
+            raise ValidationError("This link has expired. Please ask for a new one.")
+        if person.email_confirmed_at is None:
+            person.email_confirmed_at = datetime.now(timezone.utc)
+            self.db.commit()
+
+    def _send(self, address: str, subject: str, text: str, body: str) -> None:
+        if not get_settings().email_enabled:
+            raise ConflictError("This server can't send emails yet.")
+        mails_per_address.hit(address)
+        self.db.commit()  # frees the connection while the mail server answers
+        try:
+            send_email(address, subject, text, body)
+        except (OSError, ValueError) as problem:  # smtplib's errors are OSErrors
+            logger.warning("Email couldn't be sent: %s", problem)
+            raise UnavailableError("We couldn't send an email to your address. Please try again later.") from None
 
     def _sign_in(self, candidate: Candidate) -> tuple[Candidate, str]:
         token = generate_token()

@@ -2,15 +2,10 @@
 from celery.schedules import crontab
 
 BEAT_SCHEDULE = {
-    "run-daily-alerts": {
-        "task": "run_subscriptions",
+    # Weekly alerts too: each alert knows itself when it is due.
+    "send-alerts": {
+        "task": "send_alerts",
         "schedule": crontab(hour=8, minute=0),       # 08:00 UTC daily
-        "args": ("daily",),
-    },
-    "run-weekly-alerts": {
-        "task": "run_subscriptions",
-        "schedule": crontab(hour=8, minute=0, day_of_week=1),  # Mondays 08:00 UTC
-        "args": ("weekly",),
     },
     "deactivate-stale-jobs": {
         "task": "deactivate_stale_jobs",

@@ -40,26 +40,13 @@ def generate_job_embedding(self, job_id: str) -> dict:
         db.close()
 
 
-@celery_app.task(name="run_subscriptions")
-def run_subscriptions(frequency: str) -> dict:
-    from app.domains.subscriptions.repository import SubscriptionRepository
+@celery_app.task(name="send_alerts")
+def send_alerts() -> dict:
+    from app.core.config import get_settings
     from app.domains.subscriptions.service import SubscriptionService
 
-    db = SessionLocal()
-    try:
-        subs = SubscriptionRepository(db).list_active(frequency)
-        service = SubscriptionService(db)
-        delivered = 0
-        for sub in subs:
-            sub_id = sub.id  # can't be read any more once the session has failed
-            try:
-                delivered += service.run(sub)
-            except Exception:  # noqa: BLE001
-                db.rollback()
-                logger.exception("run_subscriptions failed for %s", sub_id)
-        return {"status": "success", "frequency": frequency, "subscriptions": len(subs), "matches_sent": delivered}
-    finally:
-        db.close()
+    with SessionLocal() as db:
+        return {"email": "on" if get_settings().email_enabled else "off", **SubscriptionService(db).run_due()}
 
 
 @celery_app.task(name="deactivate_stale_jobs")

@@ -1,89 +1,40 @@
 """
-Subscriptions = a candidate's standing intent to receive new matching jobs.
+Job alerts: new jobs that fit a saved résumé and its filters, by email or webhook.
 
-A worker calls ``run`` on a schedule (or instantly on new ingestion); it scores
-the résumé against current jobs, filters out anything already delivered, and
-pushes only the *new* matches over the configured channel.
+``run_due`` is called once a day. A job counts as sent only when the mail server or
+the webhook has accepted it, so whatever fails is tried again at the next call.
 """
-from __future__ import annotations
-
 import html
-import ipaddress
 import logging
-import socket
-from urllib.parse import urlparse
+import uuid
+from collections import Counter
+from collections.abc import Callable
+from datetime import datetime, timezone
+from functools import partial
 
-import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ValidationError
-from app.services.email import send_email
+from app.core.config import get_settings
+from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
 from app.domains.candidates.models import Candidate
-from app.domains.jobs.repository import JobFilters
-from app.domains.matching.service import MatchingService
-from app.domains.resumes.models import Resume
+from app.domains.candidates.service import CandidateService
+from app.domains.jobs.filters import JobFilters
+from app.domains.jobs.models import Job
+from app.domains.matching.service import MatchingService, MatchResult
+from app.domains.resumes.service import ResumeService
 from app.domains.subscriptions.models import AlertDelivery, Subscription
 from app.domains.subscriptions.repository import SubscriptionRepository
-from app.domains.subscriptions.schemas import SubscriptionCreate
+from app.domains.subscriptions.schemas import SubscriptionCreate, SubscriptionCreated, SubscriptionResponse
+from app.services.email import send_email
+from app.services.webhook import WebhookAddressError, check_address, post_signed
 
 logger = logging.getLogger(__name__)
-_ALERT_LIMIT = 50
 
+MAX_ALERTS = 10  # per person
+MAX_JOBS = 50  # per email; the rest follows with the next one
 
-def _webhook_url_error(url: str) -> str | None:
-    """SSRF guard for user-supplied webhook destinations: the server POSTs to
-    this URL, so it must never be allowed to reach loopback/private/link-local
-    addresses (cloud metadata, internal services). Returns a reason or None."""
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return "invalid URL"
-    if parsed.scheme not in ("http", "https"):
-        return "URL must use http or https"
-    host = parsed.hostname
-    if not host:
-        return "URL has no host"
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return "host does not resolve"
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
-            return "host resolves to a private/internal address"
-    return None
-
-
-def _filters_from(stored: dict) -> JobFilters:
-    return JobFilters(
-        q=stored.get("title_keyword"),
-        location=stored.get("location"),
-        work_model=stored.get("work_model"),
-        sources=stored.get("sources") or [],
-    )
-
-
-def _email_html(matches: list[tuple]) -> str:
-    """Minimal, client-safe HTML digest of new matches (inline styles)."""
-    rows = "".join(
-        '<tr><td style="padding:12px 0;border-bottom:1px solid #eee;">'
-        f'<a href="{html.escape(job.job_url or "#", quote=True)}" '
-        'style="font-weight:600;color:#111;text-decoration:none;font-size:15px;">'
-        f'{html.escape(job.title or "Role")}</a>'
-        '<div style="color:#666;font-size:13px;margin-top:2px;">'
-        f'{html.escape(job.company or "")} · {round(float(res.match_score))}% match</div>'
-        "</td></tr>"
-        for job, res in matches
-    )
-    return (
-        '<div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;color:#111;">'
-        '<h2 style="font-size:18px;">New roles that match your résumé</h2>'
-        f'<table style="width:100%;border-collapse:collapse;">{rows}</table>'
-        '<p style="color:#999;font-size:12px;margin-top:24px;">'
-        "You're receiving this because you set up a JobLens alert.</p>"
-        "</div>"
-    )
+Matches = list[tuple[Job, MatchResult]]
 
 
 class SubscriptionService:
@@ -91,119 +42,174 @@ class SubscriptionService:
         self.db = db
         self.repo = SubscriptionRepository(db)
 
-    def create(self, candidate: Candidate, payload: SubscriptionCreate) -> Subscription:
-        resume = self.db.get(Resume, payload.resume_id)
-        if resume is None:
-            raise NotFoundError("Resume not found")
-        if resume.candidate_id != candidate.id:
-            raise ForbiddenError("Resume does not belong to this candidate")
+    # ── The person's alerts ──────────────────────────────────────────────────
+    def create(self, person: Candidate, wish: SubscriptionCreate) -> SubscriptionCreated:
+        resume = ResumeService(self.db).get_owned(wish.resume_id, person.id)
         if resume.status != "ready":
-            raise ConflictError(f"Resume is not ready (status: {resume.status})")
+            raise ConflictError("This résumé hasn't been read yet.")
+        if wish.channel == "webhook":
+            try:
+                check_address(wish.destination)
+            except WebhookAddressError as problem:
+                raise ValidationError(f"We can't use this webhook address: {problem}.") from None
+        elif not get_settings().email_enabled:
+            raise ConflictError("Email alerts aren't available on this server yet.")
 
-        destination = payload.destination
-        if payload.channel == "email" and not destination:
-            destination = candidate.email
-        if payload.channel == "webhook" and destination:
-            reason = _webhook_url_error(destination)
-            if reason:
-                raise ValidationError(f"Webhook destination rejected: {reason}")
-
-        sub = Subscription(
-            candidate_id=candidate.id,
-            resume_id=payload.resume_id,
-            filters=payload.filters.model_dump(),
-            min_score=payload.min_score,
-            frequency=payload.frequency,
-            channel=payload.channel,
-            destination=destination,
+        # One at a time per person, or a double click would make the same alert twice.
+        self.db.execute(select(Candidate.id).where(Candidate.id == person.id).with_for_update())
+        alerts = self.repo.list_active(person.id)
+        values = dict(
+            filters=wish.filters.model_dump(exclude_defaults=True), min_score=wish.min_score,
+            frequency=wish.frequency, channel=wish.channel, destination=wish.destination,
         )
-        self.repo.add(sub)
+        alert = next((a for a in alerts if all(getattr(a, name) == value for name, value in values.items())), None)
+        if alert and alert.resume_id == resume.id:
+            raise ConflictError("You already have this alert.")
+        if alert:
+            alert.resume_id = resume.id  # the same alert, now with the new résumé
+        elif len(alerts) >= MAX_ALERTS:
+            raise ConflictError(f"You can have up to {MAX_ALERTS} alerts. Please remove one first.")
+        else:
+            alert = Subscription(candidate_id=person.id, resume_id=resume.id, **values)
+            self.db.add(alert)
         self.db.commit()
-        self.db.refresh(sub)
-        return sub
 
-    def list(self, candidate: Candidate) -> list[Subscription]:
-        return self.repo.list_for_candidate(candidate.id)
+        if wish.channel == "email" and person.email_confirmed_at is None:
+            try:
+                CandidateService(self.db).send_confirmation(person)
+            except AppError:
+                self.stop(person, alert.id)  # nobody could ever confirm it
+                raise
+        shown = self._shown(person, alert).model_dump()
+        secret = f"whsec_{alert.secret}" if alert.channel == "webhook" else None
+        return SubscriptionCreated(**shown, signing_secret=secret)
 
-    def deactivate(self, candidate: Candidate, sub_id) -> Subscription:
-        sub = self.repo.get_for_candidate(sub_id, candidate.id)
-        if sub is None:
-            raise NotFoundError("Subscription not found")
-        sub.is_active = False
+    def list(self, person: Candidate) -> list[SubscriptionResponse]:
+        return [self._shown(person, alert) for alert in self.repo.list_active(person.id)]
+
+    def stop(self, person: Candidate, subscription_id: uuid.UUID) -> None:
+        alert = self.db.get(Subscription, subscription_id)
+        if alert is None or alert.candidate_id != person.id:
+            raise NotFoundError("Alert not found")
+        alert.is_active = False
         self.db.commit()
-        self.db.refresh(sub)
-        return sub
 
-    # ── Worker entry point ───────────────────────────────────────────────
-    def run(self, sub: Subscription) -> int:
-        """Score, dedupe against past deliveries, deliver new matches. Returns count sent."""
-        from datetime import datetime, timezone
+    def stop_by_secret(self, secret: str) -> None:
+        """Stop an alert from the link in its emails, without a login."""
+        self.repo.stop_by_secret(secret)
+        self.db.commit()
 
-        resume = sub.resume
-        if resume is None or resume.status != "ready":
-            return 0
-
-        scored = MatchingService(self.db).score_candidates(
-            resume, _filters_from(sub.filters or {}), _ALERT_LIMIT, float(sub.min_score)
+    @staticmethod
+    def _shown(person: Candidate, alert: Subscription) -> SubscriptionResponse:
+        by_email = alert.channel == "email"
+        return SubscriptionResponse(
+            id=alert.id, resume_id=alert.resume_id, filters=alert.filters, min_score=alert.min_score,
+            frequency=alert.frequency, channel=alert.channel,
+            destination=person.email if by_email else alert.destination,
+            confirmed=not by_email or person.email_confirmed_at is not None,
+            last_run_at=alert.last_run_at, created_at=alert.created_at,
         )
-        already = self.repo.delivered_job_ids(sub.id)
-        new_matches = [(job, res) for job, res in scored if str(job.id) not in already]
 
-        sub.last_run_at = datetime.now(timezone.utc)
+    # ── Sending ──────────────────────────────────────────────────────────────
+    def run_due(self) -> dict[str, int]:
+        """Send all alerts that are due. Calling it twice sends nothing twice."""
+        now = datetime.now(timezone.utc)
+        outcomes = Counter(sent=0, failed=0, nothing_new=0)
+        for alert_id in self.repo.list_due(now, with_email=get_settings().email_enabled):
+            try:
+                outcome = self._run(alert_id, now)
+            except Exception:
+                self.db.rollback()
+                logger.exception("Alert %s failed", alert_id)
+                outcome = "failed"
+            if outcome:
+                outcomes[outcome] += 1
+        return dict(outcomes)
 
-        if not new_matches:
-            self.db.commit()
-            return 0
-
-        status, error = self._deliver(sub, new_matches)
-        self.repo.add_delivery(
-            AlertDelivery(
-                subscription_id=sub.id,
-                job_ids=[str(job.id) for job, _ in new_matches],
-                match_count=len(new_matches),
-                channel=sub.channel,
-                status=status,
-                error=error,
-            )
+    def _run(self, alert_id: uuid.UUID, now: datetime) -> str | None:
+        alert = self.db.get(Subscription, alert_id)
+        previous_run = alert.last_run_at
+        if not self.repo.claim(alert_id, now):
+            return None  # another run is sending it
+        matches = self._new_matches(alert)
+        if not matches:
+            return "nothing_new"
+        delivery = AlertDelivery(
+            subscription_id=alert_id, channel=alert.channel,
+            job_ids=[str(job.id) for job, _ in matches], match_count=len(matches),
         )
-        self.db.commit()
-        return len(new_matches)
-
-    def _deliver(self, sub: Subscription, matches: list[tuple]) -> tuple[str, str | None]:
+        send = self._prepare(alert, matches)
+        self.db.commit()  # frees the connection while we wait for the other side
         try:
-            if sub.channel == "webhook":
-                if not sub.destination:
-                    return "skipped", "no webhook destination"
-                # Re-check at send time too — DNS can change after creation.
-                reason = _webhook_url_error(sub.destination)
-                if reason:
-                    return "skipped", f"webhook destination rejected: {reason}"
-                payload = {
-                    "subscription_id": str(sub.id),
-                    "matches": [
-                        {
-                            "job_id": str(job.id),
-                            "title": job.title,
-                            "company": job.company,
-                            "job_url": job.job_url,
-                            "match_score": round(float(res.match_score), 1),
-                        }
-                        for job, res in matches
-                    ],
-                }
-                httpx.post(sub.destination, json=payload, timeout=10.0)
-                return "sent", None
+            send()
+        except Exception as problem:  # noqa: BLE001 (stored, and tried again at the next call)
+            logger.warning("Alert %s couldn't be sent: %s", alert_id, problem)
+            delivery.status, delivery.error = "failed", f"{type(problem).__name__}: {problem}"[:500]
+            self.repo.set_last_run(alert_id, previous_run)
+        else:
+            delivery.status = "sent"
+        self.db.add(delivery)
+        self.db.commit()
+        return delivery.status
 
-            # Email channel — sends real mail when SMTP is configured, else logs.
-            if not sub.destination:
-                return "skipped", "no email destination"
-            n = len(matches)
-            sent = send_email(
-                sub.destination,
-                subject=f"{n} new job match{'es' if n != 1 else ''} on JobLens",
-                html_body=_email_html(matches),
-            )
-            return ("sent", None) if sent else ("logged", None)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Alert delivery failed for %s: %s", sub.id, exc)
-            return "failed", str(exc)
+    def _new_matches(self, alert: Subscription) -> Matches:
+        matching = MatchingService(self.db)
+        ranking = matching.rank(
+            alert.resume, JobFilters(**alert.filters), min_score=float(alert.min_score),
+            since=alert.created_at, leave_out=self.repo.sent_job_ids(alert.id),
+        )
+        return matching.with_jobs(ranking[:MAX_JOBS])
+
+    def _prepare(self, alert: Subscription, matches: Matches) -> Callable[[], None]:
+        """The finished message, ready to be sent without the database."""
+        if alert.channel == "webhook":
+            return partial(post_signed, alert.destination, _webhook_payload(alert, matches), alert.secret)
+        settings = get_settings()
+        text, body = _email(alert, matches, stop_page=f"{settings.site_url}/email#stop={alert.secret}")
+        count = len(matches)
+        return partial(
+            send_email, alert.candidate.email, f"{count} new job{'s' if count > 1 else ''} for you", text, body,
+            # Lets mail programs show their own "Unsubscribe" button (RFC 8058).
+            headers={
+                "List-Unsubscribe": f"<{settings.api_url}/api/subscriptions/stop?token={alert.secret}>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+            },
+        )
+
+
+def _webhook_payload(alert: Subscription, matches: Matches) -> dict:
+    return {
+        "subscription_id": str(alert.id),
+        "matches": [
+            {
+                "job_id": str(job.id), "title": job.title, "company": job.company, "location": job.location,
+                "job_url": job.job_url, "match_score": round(result.match_score, 1),
+            }
+            for job, result in matches
+        ],
+    }
+
+
+def _email(alert: Subscription, matches: Matches, stop_page: str) -> tuple[str, str]:
+    """The email as plain text and as HTML."""
+    wanted = JobFilters(**alert.filters).describe() or "all jobs"
+    footer = f"You get this email because you set up a {alert.frequency} job alert on JobLens ({wanted})."
+    text, rows = [], []
+    for job, result in matches:
+        facts = " · ".join(part for part in (job.company, job.location, f"{result.match_score:.0f}% match") if part)
+        link = job.job_url if (job.job_url or "").startswith(("https://", "http://")) else None
+        text.append("\n".join(part for part in (job.title, facts, link) if part))
+        title = html.escape(job.title)
+        if link:
+            title = f'<a href="{html.escape(link, quote=True)}" style="color:#111;">{title}</a>'
+        rows.append(
+            f'<li style="margin:0 0 16px;"><strong>{title}</strong><br>'
+            f'<span style="color:#555;font-size:13px;">{html.escape(facts)}</span></li>'
+        )
+    body = (
+        '<h1 style="margin:0 0 16px;font-size:18px;">New jobs that match your résumé</h1>'
+        f'<ul style="margin:0;padding:0;list-style:none;">{"".join(rows)}</ul>'
+        f'<p style="margin:24px 0 0;color:#666;font-size:12px;">{html.escape(footer)}<br>'
+        f'<a href="{html.escape(stop_page, quote=True)}" style="color:#666;">Stop this alert</a></p>'
+    )
+    return "\n\n".join(["New jobs that match your résumé", *text, f"--\n{footer}\nStop this alert: {stop_page}"]), body

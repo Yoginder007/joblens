@@ -15,7 +15,7 @@ decisions, trade-offs, and the data flow end to end.
                                                              ▼
                                               ┌─────────────────────────────┐
                                               │ PostgreSQL + pgvector (Neon) │
-                                              │ HNSW index for ANN search    │
+                                              │ exact vector distances       │
                                               └─────────────────────────────┘
         External job sources ───▶ ingestion ───▶ jobs table (+ embeddings)
         (Greenhouse · Lever · Amazon · Adzuna · LinkedIn/Indeed via Apify)
@@ -83,11 +83,17 @@ normalized to canonical tokens via a curated synonym map, so `JS`, `javascript`,
 and `java script` collapse to one skill before overlap is computed. Results carry
 canonical display names and a generated "why matched" explanation.
 
-**Retrieval.** On Postgres, candidate jobs are fetched with a pgvector
-`ORDER BY embedding <=> :resume_vec` (ANN via an **HNSW** index) so we score the
-nearest N rather than the whole table. The cosine distance from retrieval is
-reused in scoring instead of recomputed. On SQLite (dev) the same interface is
-backed by a Python cosine fallback.
+**One ranking for everything.** `MatchingService.rank` serves both match modes and the
+job alerts: filter, score *every* job that passes, sort, then cut. Postgres computes
+the cosine distance (`<=>`) for all of them and returns only the few columns a score
+needs; the full jobs are loaded for the visible page alone. For thousands of jobs that
+takes milliseconds. A vector index (ANN) would look at 40 neighbours and filter them
+afterwards, so good matches would silently go missing. On SQLite (dev) the distance is
+computed in Python.
+
+**One filter model.** `domains/jobs/filters.py::JobFilters` describes what a person can
+narrow jobs down by. Search, matches and saved alerts all use it, and it refuses unknown
+names, so a filter can't get lost on the way.
 
 ## 4. Data flow: résumé → matches
 
@@ -137,14 +143,30 @@ Upserts are **race-safe**: on Postgres, `INSERT … ON CONFLICT (source, source_
 DO UPDATE` keeps the catalogue idempotent under concurrent ingestion; SQLite uses
 a check-then-write equivalent — both behind one shared, dialect-aware `upsert()`.
 
-## 6. Schema ownership & migrations
+## 6. Job alerts
+
+`SubscriptionService.run_due` runs once a day and sends daily and weekly alerts:
+
+- **Due, then claimed.** An alert is due when its last run is long enough ago. Each run
+  first claims it with one `UPDATE … WHERE still due`, so a repeated or parallel call
+  sends nothing twice.
+- **Sent means accepted.** Jobs count as delivered only after the mail server or the
+  webhook has taken them. When that fails, the claim is undone and the next call tries
+  again.
+- **Only to people who asked.** Emails go to the person's own address after they have
+  clicked a signed link sent there, and every email can stop its alert with one click.
+- **Webhooks** are signed (Standard Webhooks). The server resolves the host itself,
+  refuses anything that isn't a public address, and connects to exactly the address it
+  checked.
+
+## 7. Schema ownership & migrations
 
 Alembic **owns** the Postgres schema (`backend/alembic/`). The first migration
 also runs `CREATE EXTENSION IF NOT EXISTS vector` and builds the HNSW index.
 Local SQLite dev bootstraps tables directly on startup — migrations are a
 Postgres concern only.
 
-## 7. Notable trade-offs
+## 8. Notable trade-offs
 
 | Decision | Why | Trade-off |
 |----------|-----|-----------|
@@ -154,11 +176,12 @@ Postgres concern only.
 | Dialect-aware types vs. two model sets | one source of truth for models | a thin custom `TypeDecorator` layer to maintain |
 | Login tokens in `localStorage`, one row per login | works across the two domains (Vercel, Render) without cookies; logins end after 30 days or on log-out | a script injected into the site could read the token, so the site sets a content policy |
 
-## 8. Testing
+## 9. Testing
 
 - **Backend:** `pytest` over the pure parts (matching, skills, URL parsing) and,
-  over HTTP, accounts, uploads, limits and the maintenance endpoints. Outside
-  services are replaced, so no network, key or model is needed. The tests run on
+  over HTTP, accounts, uploads, limits, alerts and the maintenance endpoints. Outside
+  services are replaced (alerts go to a small mail server inside the tests), so no
+  network, key or model is needed. The tests run on
   SQLite, or on Postgres when `TEST_DATABASE_URL` is set; there they also run every
   migration on data as older versions left it.
 - **Frontend:** `npm run lint` + `npm run build` (type-checks the whole tree).

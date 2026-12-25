@@ -1,8 +1,8 @@
 # Scheduled production maintenance.
 #
 # The free-tier deploy runs no Celery beat process, so this workflow drives the
-# pipeline instead: nightly catalogue refresh + stale cleanup, and the daily /
-# weekly alert runs. Requires the SCRAPER_API_KEY repository secret (same value
+# pipeline instead: nightly catalogue refresh + stale cleanup, and the job
+# alerts. Requires the SCRAPER_API_KEY repository secret (same value
 # as the Render env var).
 name: Scheduled maintenance
 
@@ -10,8 +10,7 @@ on:
   schedule:
     - cron: "30 2 * * *"   # 02:30 UTC daily  — refresh FREE catalogue + stale cleanup
     - cron: "0 3 * * 1"    # 03:00 UTC Monday — weekly PAID (Apify) scrape
-    - cron: "0 8 * * *"    # 08:00 UTC daily  — daily alerts
-    - cron: "15 8 * * 1"   # 08:15 UTC Monday — weekly alerts
+    - cron: "0 8 * * *"    # 08:00 UTC daily  — job alerts (daily and weekly ones)
   workflow_dispatch: {}    # manual run (executes all jobs; paid scrape still weekly-guarded)
 
 env:
@@ -61,7 +60,7 @@ jobs:
             -X POST "$API/api/maintenance/backfill-roles" \
             -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: always()
 
       - name: Report sources that failed or returned nothing
@@ -106,7 +105,7 @@ jobs:
           done
           echo "timed out waiting for ingest" && exit 1
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: always()
 
       - name: Report sources that failed or returned nothing
@@ -115,8 +114,8 @@ jobs:
           curl -sf "$API/api/ingest/status" \
             -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" | python3 scripts/report_sources.py
 
-  daily-alerts:
-    name: Run daily alert subscriptions
+  alerts:
+    name: Send job alerts
     # Serialize after the scrapes on manual dispatch — running everything in
     # parallel can overload the single 512 MB dyno. always() keeps this job
     # alive on scheduled runs where the upstream jobs are skipped.
@@ -132,28 +131,14 @@ jobs:
           done
           echo "server did not wake in time" && exit 1
 
-      - name: Run daily alerts
+      # Daily and weekly ones: each alert knows itself when it is due, so repeating
+      # the call sends nothing twice. Failed ones are tried again tomorrow; the red
+      # run makes GitHub tell the owner.
+      - name: Send the alerts that are due
         run: |
-          curl -sf --retry 3 --retry-delay 15 --retry-all-errors \
-            -X POST "$API/api/maintenance/alerts?frequency=daily" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}"
-
-  weekly-alerts:
-    name: Run weekly alert subscriptions
-    needs: daily-alerts
-    if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '15 8 * * 1')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Wake the server
-        run: |
-          for i in $(seq 1 12); do
-            curl -sf "$API/api/health" > /dev/null && exit 0
-            sleep 15
-          done
-          echo "server did not wake in time" && exit 1
-
-      - name: Run weekly alerts
-        run: |
-          curl -sf --retry 3 --retry-delay 15 --retry-all-errors \
-            -X POST "$API/api/maintenance/alerts?frequency=weekly" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}"
+          result=$(curl -sf --retry 3 --retry-delay 15 --retry-all-errors \
+            -X POST "$API/api/maintenance/alerts" \
+            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}")
+          echo "$result"
+          [ "$(echo "$result" | jq -r .email)" = on ] || echo "::notice::Email alerts are switched off (DEPLOY.md, step 8)"
+          echo "$result" | jq -e '.failed == 0' > /dev/null || { echo "::error::Some alerts couldn't be sent"; exit 1; }

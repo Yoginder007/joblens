@@ -7,8 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.domains.jobs.filters import JobFilters, JobSearch
 from app.domains.jobs.models import Job
-from app.domains.jobs.repository import JobFilters, JobRepository
+from app.domains.jobs.repository import JobRepository
 
 
 def _job(**overrides) -> Job:
@@ -41,10 +42,10 @@ def test_experience_max_zero_is_a_real_filter(db):
     db.commit()
 
     repo = JobRepository(db)
-    fresher = repo.search(JobFilters(experience_min=0, experience_max=0), "date", 10, 0)
+    fresher = repo.search(JobSearch(experience_min=0, experience_max=0))
     assert [j.required_experience_years for j in fresher] == [0]
     # And None still means "no upper bound".
-    all_jobs = repo.search(JobFilters(experience_min=0, experience_max=None), "date", 10, 0)
+    all_jobs = repo.search(JobSearch(experience_min=0, experience_max=None))
     assert len(all_jobs) == 2
 
 
@@ -59,7 +60,7 @@ def test_posted_within_uses_posting_date_not_last_refresh(db):
     db.commit()
 
     repo = JobRepository(db)
-    week = repo.search(JobFilters(posted_within_days=7), "date", 10, 0)
+    week = repo.search(JobSearch(posted_within_days=7))
     assert [j.source_id for j in week] == ["undated-new", "new"]  # newest first
     assert repo.facets(JobFilters()).posted_within == {
         "24h": 0, "3d": 2, "7d": 2, "14d": 2, "30d": 2,
@@ -73,10 +74,10 @@ def test_role_category_filter_and_facets(db):
     db.commit()
 
     repo = JobRepository(db)
-    only_be = repo.search(JobFilters(role_categories=["Backend"]), "date", 10, 0)
+    only_be = repo.search(JobSearch(roles=["Backend"]))
     assert [j.source_id for j in only_be] == ["be"]
 
-    multi = repo.search(JobFilters(role_categories=["Backend", "Frontend"]), "date", 10, 0)
+    multi = repo.search(JobSearch(roles=["Backend", "Frontend"]))
     assert {j.source_id for j in multi} == {"be", "fe"}
 
     facets = repo.facets(JobFilters())
@@ -100,7 +101,7 @@ def test_relevance_sort_ranks_title_hits_first(db):
     db.commit()
 
     repo = JobRepository(db)
-    ranked = repo.search(JobFilters(q="backend"), "relevance", 10, 0)
+    ranked = repo.search(JobSearch(q="backend", sort_by="relevance"))
     assert [j.source_id for j in ranked] == ["title-hit", "desc-hit"]
 
 
@@ -154,7 +155,7 @@ def test_paging_returns_every_job_once_when_sort_values_tie(db, sort_by, q):
     seen = [
         job.id
         for offset in range(0, 25, 10)
-        for job in repo.search(JobFilters(q=q), sort_by, 10, offset)
+        for job in repo.search(JobSearch(q=q, sort_by=sort_by, limit=10, offset=offset))
     ]
     assert seen == sorted(ids)
 

@@ -6,6 +6,8 @@ Postgres instead (CI does both), and the real migrations build its tables.
 import os
 import shutil
 import tempfile
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ os.environ.update({
 })
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import make_url  # noqa: E402
+from sqlalchemy import make_url, select  # noqa: E402
 
 import app.db.base  # noqa: E402,F401  (registers all models)
 from app.core.config import Settings, get_settings  # noqa: E402
@@ -36,7 +38,11 @@ Settings.model_config["env_file"] = None  # never read the real keys in backend/
 
 from app.core import ratelimit  # noqa: E402
 from app.core.database import Base, SessionLocal, get_engine, init_db  # noqa: E402
+from app.domains.candidates.models import Candidate  # noqa: E402
+from app.domains.jobs.models import Job  # noqa: E402
+from app.domains.resumes.models import Resume  # noqa: E402
 from app.main import app as api  # noqa: E402
+from app.services.embedding import embed_text  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -71,6 +77,40 @@ def db():
 @pytest.fixture
 def client(db):
     return TestClient(api)
+
+
+@pytest.fixture
+def add_jobs(db):
+    """Store open jobs; whatever isn't given gets a plain default."""
+    def add(count: int = 1, **values) -> list[Job]:
+        jobs = [
+            Job(**{
+                "title": f"Backend Engineer {n}", "company": "Acme", "description": "Build things.",
+                "technical_skills": ["Python"], "location": "Pune, India", "source": "Acme",
+                "source_id": uuid.uuid4().hex, "job_url": f"https://jobs.example/{n}", "work_model": "remote",
+                "role_category": "Backend", "scraped_at": datetime.now(timezone.utc) + timedelta(seconds=1),
+                **values,
+            })
+            for n in range(count)
+        ]
+        db.add_all(jobs)
+        db.commit()
+        return jobs
+    return add
+
+
+@pytest.fixture
+def person(db, guest):
+    """A guest with a finished résumé (Python and Django, 5 years): (login header, résumé id)."""
+    me = guest("asha@example.com", "Asha")
+    resume = Resume(
+        candidate_id=db.scalar(select(Candidate.id)), file_name="cv.pdf", file_path="", status="ready",
+        parsed_data={"total_years_experience": 5, "technical_skills": [{"skills": ["Python", "Django"]}]},
+        embedding=embed_text("python"),
+    )
+    db.add(resume)
+    db.commit()
+    return me, str(resume.id)
 
 
 @pytest.fixture

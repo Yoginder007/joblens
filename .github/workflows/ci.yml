@@ -33,6 +33,8 @@ jobs:
           python-version: "3.11"  # as in render.yaml
           cache: pip
           cache-dependency-path: backend/requirements-*.txt
+      # The runner's own pip and setuptools are old enough to have known security problems.
+      - run: pip install --upgrade pip setuptools
       - run: pip install -r requirements-test.txt
       - name: Tests on SQLite
         run: pytest

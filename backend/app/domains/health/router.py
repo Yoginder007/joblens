@@ -53,6 +53,7 @@ def health_check(db: Session = Depends(get_db)):
         "version": settings.APP_VERSION,
         "commit": settings.RENDER_GIT_COMMIT[:7] or None,
         "database": "connected" if db_ok else "unreachable",
+        "email_alerts": settings.email_enabled,
         **stats,
     }
 

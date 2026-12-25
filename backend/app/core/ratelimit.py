@@ -91,3 +91,5 @@ browse_limiter = RateLimiter(120)
 
 # Wrong passwords per email, whichever address they come from.
 failed_logins = RateLimiter(10, 15 * 60)
+# Links sent to one address, so nobody can flood a stranger's inbox.
+mails_per_address = RateLimiter(5, 60 * 60)

@@ -65,7 +65,7 @@ def test_database_password_may_contain_any_character():
 def test_example_settings_are_complete():
     example = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
     named = set(re.findall(r"^#? ?([A-Z][A-Z0-9_]+)=", example, re.MULTILINE))
-    set_elsewhere = {"APP_NAME", "APP_VERSION", "RENDER", "RENDER_GIT_COMMIT"}
+    set_elsewhere = {"APP_NAME", "APP_VERSION", "RENDER", "RENDER_GIT_COMMIT", "RENDER_EXTERNAL_URL"}
     assert named == set(Settings.model_fields) - set_elsewhere
 
 

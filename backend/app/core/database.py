@@ -40,6 +40,7 @@ def get_engine() -> Engine:
                 cur = dbapi_conn.cursor()
                 cur.execute("PRAGMA foreign_keys=ON")
                 cur.execute("PRAGMA journal_mode=WAL")
+                cur.execute("PRAGMA synchronous=NORMAL")  # safe with WAL, and much faster
                 cur.close()
         else:
             _engine = create_engine(

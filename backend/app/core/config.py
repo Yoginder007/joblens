@@ -127,9 +127,9 @@ class Settings(BaseSettings):
     def apify_enabled(self) -> bool:
         return bool(self.APIFY_TOKEN)
 
-    # ── Email (transactional alert delivery) ─────────────────────────────
-    # When SMTP_HOST + a from/user are set, the email alert channel sends real
-    # mail; otherwise it logs only (graceful fallback on free tiers).
+    # ── Email ────────────────────────────────────────────────────────────
+    # Without a server and a sender, email alerts are switched off and the site
+    # doesn't offer them. DEPLOY.md shows how to set this up.
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
@@ -141,6 +141,17 @@ class Settings(BaseSettings):
     def email_enabled(self) -> bool:
         return bool(self.SMTP_HOST and (self.SMTP_FROM or self.SMTP_USER))
 
+    # Where the links in emails lead. Empty: the first address in CORS_ORIGINS.
+    SITE_URL: str = ""
+
+    @property
+    def site_url(self) -> str:
+        return (self.SITE_URL or next(iter(self.cors_origins), "http://localhost:3000")).rstrip("/")
+
+    @property
+    def api_url(self) -> str:
+        return (self.RENDER_EXTERNAL_URL or "http://localhost:8000").rstrip("/")
+
     # ── Security ─────────────────────────────────────────────────────────
     SCRAPER_API_KEY: str = DEFAULT_ADMIN_KEY
     # Limits per visitor (core/ratelimit.py). Tests switch them off: TestClient
@@ -149,6 +160,7 @@ class Settings(BaseSettings):
     # Set by Render itself on every service.
     RENDER: bool = False
     RENDER_GIT_COMMIT: str = ""
+    RENDER_EXTERNAL_URL: str = ""
 
     @property
     def client_ip_header(self) -> str | None:

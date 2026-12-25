@@ -45,6 +45,12 @@ class ForbiddenError(AppError):
     detail = "Forbidden"
 
 
+class UnavailableError(AppError):
+    """Something outside JobLens that we need doesn't work right now."""
+
+    status_code = 503
+
+
 class TooManyRequestsError(AppError):
     status_code = 429
 

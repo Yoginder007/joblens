@@ -68,10 +68,11 @@
   **live result counts**, removable active-filter pills, one-tap experience
   presets, and a live "N jobs match" preview in the match wizard — options
   with zero results hide themselves.
-- **Continuous alerts.** Subscribe a résumé and a scheduled worker pushes only
-  the *new* matches over time. In the free-tier deploy the schedule is driven
-  by a GitHub Actions cron (nightly catalogue refresh + role backfill +
-  stale-job cleanup, daily/weekly alert runs) hitting key-protected
+- **Job alerts.** Save a search with your résumé and get only the *new* matches,
+  daily or weekly, by email (confirmed address, one-click stop) or as a signed
+  webhook call. Nothing is sent twice, and nothing counts as sent until it was. In
+  the free-tier deploy a GitHub Actions cron drives the schedule (nightly catalogue
+  refresh + role backfill + stale-job cleanup, alerts) through key-protected
   maintenance endpoints.
 - **Dates that mean what they say.** "Posted" filters, sorting and job cards use
   the date the source published the job (or the day it was first listed, when the
@@ -82,8 +83,8 @@
 
 ```
 Next.js 16 (Vercel)  ──HTTPS──▶  FastAPI (Render)  ──▶  PostgreSQL + pgvector (Neon)
-  App Router, Tailwind v4,           domain-driven           HNSW vector index
-  framer-motion, bearer-token        services + Celery        for ANN search
+  App Router, Tailwind v4,           domain-driven           exact vector
+  framer-motion, bearer-token        services + Celery        distances
   session in localStorage            workers (alerts)
 ```
 
@@ -112,8 +113,8 @@ frontend/src/
 - **System design:** clean layering, a repository pattern, race-safe upserts
   (`INSERT … ON CONFLICT`), and a single schema that targets two databases.
 - **Applied ML/IR:** real Gemini embeddings with asymmetric task types
-  (query vs document), approximate-nearest-neighbour search over pgvector, and
-  a transparent, weighted scoring function — behind a pluggable provider so
+  (query vs document), vector search with pgvector that scores every job passing
+  the filters, and a transparent, weighted scoring function — behind a pluggable provider so
   tests/CI run fully offline on deterministic vectors.
 - **Production thinking:** Alembic-owned schema, env-driven config with a
   production-secret guard, logins that reach only the person's own data

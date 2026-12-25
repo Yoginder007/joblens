@@ -49,6 +49,18 @@ services:
         sync: false
       - key: ADZUNA_COUNTRY
         value: in
+      # ── Email alerts (optional, see DEPLOY.md step 8). The free plan blocks the
+      #    usual mail ports, so use a provider that also listens on 2525.
+      - key: SMTP_PORT
+        value: "2525"
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
       # ── Apify scrapers (paid, weekly). Token + per-actor input JSON are
       #    secrets/long → set them in the dashboard; actor ids + cap are safe defaults.
       - key: APIFY_TOKEN

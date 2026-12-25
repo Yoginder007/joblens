@@ -135,6 +135,32 @@ once or twice a day. It returns `503` when nothing was refreshed for two days.
 After each refresh the workflow also lists its sources: one that can't be read
 **fails the run** (GitHub emails you), one with no matching jobs shows a warning.
 
+## 8. Email alerts (optional)
+
+Until this is set up, the site doesn't offer email alerts.
+
+Render's free plan blocks the usual mail ports 25, 465 and 587
+([announcement](https://render.com/changelog/free-web-services-will-no-longer-allow-outbound-traffic-to-smtp-ports)),
+so pick a provider that also listens on **2525**. Brevo does, and its free plan sends
+300 emails a day:
+
+1. Create an account at <https://www.brevo.com>. Add the address you want to send from
+   as a sender and verify it. (With your own domain, set up the DNS records it shows
+   you: emails sent for a free address like Gmail often end up in spam.)
+2. In its SMTP settings, create an **SMTP key** and note the login shown next to it.
+3. In **Render → Environment** set:
+   - `SMTP_HOST` → `smtp-relay.brevo.com`
+   - `SMTP_USER` → the login, `SMTP_PASSWORD` → the SMTP key
+   - `SMTP_FROM` → `JobLens <the verified address>`
+
+   `SMTP_PORT` is already 2525 in `render.yaml`; add it if your service doesn't have it.
+4. After the restart, `/api/health` shows `"email_alerts": true` and the site offers
+   alerts. Make one for yourself: the first email asks you to confirm your address.
+
+The links in the emails lead to the first address in `CORS_ORIGINS`; set `SITE_URL` if
+the site runs somewhere else. When an alert can't be sent, the daily workflow turns red
+(GitHub emails you) and the next one tries again.
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -143,4 +169,5 @@ After each refresh the workflow also lists its sources: one that can't be read
 | Backend 500 on boot | check `DATABASE_URL` is the full Neon string; check logs for migration errors |
 | "SCRAPER_API_KEY must be a random value…" | set a key of at least 32 characters, in Render and as the GitHub secret |
 | Which version is live? | `commit` in `/api/health` |
+| The "Send job alerts" step fails | the mail settings are wrong, or the port is blocked (use 2525); the reason is in Render's log |
 | First request very slow | free instance waking from sleep — expected |

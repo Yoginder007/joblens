@@ -1,16 +1,20 @@
 """
 Security primitives.
 
-Three boundaries:
+Four boundaries:
   1. Admin / server-to-server calls, with the ``X-API-Key`` header.
   2. Login tokens, so each person only reaches their own data. A token is shown
      once, when it is made; the database keeps only its SHA-256 hash.
   3. Account passwords, hashed with Argon2id.
+  4. Links in emails, which prove that somebody reads mail at an address.
 """
 import hashlib
 import hmac
 import secrets
 import threading
+import time
+import uuid
+from datetime import timedelta
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -69,6 +73,35 @@ def _verify_scrypt(password: str, stored: str) -> bool:
     except ValueError:
         return False
     return hmac.compare_digest(actual, expected)
+
+
+# ── Links in emails ──────────────────────────────────────────────────────────
+# Signed, so nothing has to be stored. ``state`` is what the link is about (the
+# address, the old password hash): once that has changed, older links are void.
+
+def make_link_token(purpose: str, person_id: uuid.UUID, state: str, lifetime: timedelta) -> str:
+    claim = f"{person_id.hex}.{int(time.time() + lifetime.total_seconds())}"
+    return f"{claim}.{_sign_link(purpose, claim, state)}"
+
+
+def link_token_person(token: str) -> uuid.UUID | None:
+    """Who a token is for. Trust it only after ``check_link_token``."""
+    try:
+        return uuid.UUID(hex=token.split(".")[0])
+    except ValueError:
+        return None
+
+
+def check_link_token(purpose: str, token: str, state: str) -> bool:
+    claim, _, signature = token.rpartition(".")
+    if not hmac.compare_digest(signature.encode(), _sign_link(purpose, claim, state).encode()):
+        return False
+    return int(claim.split(".")[1]) > time.time()
+
+
+def _sign_link(purpose: str, claim: str, state: str) -> str:
+    text = "\n".join(("email link", purpose, claim, state))
+    return hmac.new(get_settings().SCRAPER_API_KEY.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
 # ── Request headers ──────────────────────────────────────────────────────────

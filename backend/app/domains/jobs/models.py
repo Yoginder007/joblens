@@ -13,11 +13,10 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 from app.core.types import GUID, JSONType, Vector
-
 
 
 class Job(Base):
@@ -50,12 +49,12 @@ class Job(Base):
     role_category: Mapped[str | None] = mapped_column(String(40))
 
     posted_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # First time we saw the posting…
+    # First time we saw the posting. Stands in for ``posted_date`` when a source gives none.
     scraped_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    # …and the most recent scrape that still returned it. Freshness filters and
-    # stale deactivation key off this (refreshed on every re-ingest upsert).
+    # Last refresh that still found it. Only says "still open": the cleanup of old jobs
+    # and the health check use it, never the "posted within" filters.
     last_seen_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -68,10 +67,6 @@ class Job(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    matches = relationship(
-        "JobMatch", back_populates="job", cascade="all, delete-orphan"
-    )
-
     __table_args__ = (
         UniqueConstraint("source", "source_id", name="uq_job_source_id"),
         Index("idx_job_active_scraped", "is_active", "scraped_at"),
@@ -80,19 +75,4 @@ class Job(Base):
         Index("idx_job_type", "job_type"),
         Index("idx_job_role_category", "role_category"),
         Index("idx_job_last_seen", "last_seen_at"),
-    )
-
-
-class JobBoard(Base):
-    __tablename__ = "job_boards"
-
-    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
-    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
-    label: Mapped[str] = mapped_column(String(100), nullable=False)
-    logo_url: Mapped[str | None] = mapped_column(String(512))
-    category: Mapped[str] = mapped_column(String(50), default="general")
-    is_premium: Mapped[bool] = mapped_column(Boolean, default=False)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
     )

@@ -1,8 +1,18 @@
 import uuid
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, Field
 
-from app.domains.jobs.schemas import JobResponse
+from app.domains.jobs.filters import PreviousWebsite
+
+
+class MatchSearch(PreviousWebsite):
+    """``GET /api/jobs/eligible``"""
+
+    resume_id: uuid.UUID
+    match_mode: Literal["semantic", "direct"] = "semantic"
+    limit: int = Field(50, ge=1, le=200)
+    offset: int = Field(0, ge=0, le=100_000)
 
 
 class MatchedSkillDetail(BaseModel):
@@ -11,31 +21,7 @@ class MatchedSkillDetail(BaseModel):
     required: bool
 
 
-class JobMatchResult(BaseModel):
-    job: JobResponse
-    match_score: float
-    hard_filter_passed: bool
-    semantic_similarity: float | None = None
-    skill_match_percentage: float | None = None
-    matched_skills: list[MatchedSkillDetail] = []
-    reasoning: str
-
-
-class CompanyMatchGroup(BaseModel):
-    company_name: str
-    jobs: list[JobMatchResult]
-
-
-class MatchesResponse(BaseModel):
-    resume_id: uuid.UUID
-    total_matches: int
-    companies: list[CompanyMatchGroup] = []
-    matches: list[JobMatchResult] = []
-
-
 class EligibleJobSummary(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     job_id: uuid.UUID
     title: str
     company: str
@@ -59,5 +45,6 @@ class EligibleJobSummary(BaseModel):
 class EligibleJobsResponse(BaseModel):
     resume_id: uuid.UUID
     candidate_experience_years: int
+    # All of them, also those beyond ``limit``.
     total_eligible: int
     eligible_jobs: list[EligibleJobSummary]

@@ -40,9 +40,6 @@ class Resume(Base):
     )
 
     candidate = relationship("Candidate", back_populates="resumes")
-    matches = relationship(
-        "JobMatch", back_populates="resume", cascade="all, delete-orphan", passive_deletes=True
-    )
     subscriptions = relationship(
         "Subscription", back_populates="resume", cascade="all, delete-orphan", passive_deletes=True
     )

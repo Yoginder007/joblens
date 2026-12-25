@@ -115,28 +115,27 @@ Deletes a résumé, everything read from it, and the alerts that use it. `204`.
 ## Jobs & search (public)
 
 ### `GET /api/jobs/search`
-Faceted search. Query params (all optional):
+Search with filters. All are optional. A list repeats its name
+(`?location=Pune&location=Delhi, India`), and any one of its values has to fit.
+An unknown parameter is refused with `422`, so a typo can't show unfiltered jobs.
 
 | param | type | notes |
 |-------|------|-------|
-| `q` | string | free-text over title + description |
-| `location` | csv | multi-location OR; a **country** name expands to all its cities |
-| `work_model` | enum | `remote` · `hybrid` · `on-site` |
-| `job_type` | enum | `full-time` · `contract` · `internship` |
+| `q` | string | text in the title or description |
+| `location` | list | a **country** name stands for all its cities |
+| `work_model` | string | `remote` · `hybrid` · `on-site` |
+| `job_type` | string | `full-time` · `part-time` · `contract` · `internship` |
 | `industry` | string | |
-| `experience_min` / `experience_max` | int | |
-| `salary_min` / `salary_max` | int | |
+| `roles` | list | role categories, e.g. `Backend` |
+| `sources` / `companies` | list | portals / employers |
+| `experience_min` / `experience_max` | int | years, 0–50 |
 | `posted_within_days` | int | 1–365; uses the source's posting date, or the first-listed date when there is none |
-| `companies` | csv | filter to specific companies |
-| `sources` | csv | filter to specific portals |
-| `sort_by` | enum | `date` · `relevance` · `salary` |
-| `include_facets` | bool | aggregated counts per filter dimension |
-| `limit` / `offset` | int | pagination (limit ≤ 300) |
+| `salary_min` / `salary_max` | int | |
+| `sort_by` | string | `date` (default) · `relevance` · `salary` |
+| `include_facets` | bool | number of jobs per filter value |
+| `limit` / `offset` | int | paging, `limit` ≤ 100 |
 
 Returns `{ total, jobs[], facets }`.
-
-### `GET /api/jobs/recent`
-Recent active jobs (`days`, `source`, `location`, `limit`).
 
 ### `GET /api/jobs/options`
 Distinct filter values from live data: `locations`, `countries`, `industries`,
@@ -146,44 +145,61 @@ dropdowns so users only pick values that return results.
 ### `GET /api/portals`
 Configured career portals with `{ company, careers_url, live, ats }`.
 
-### `GET /api/boards`
-Integrated job-board directory.
-
 ---
 
 ## Matching  🔒
 
 ### `GET /api/jobs/eligible`
-Jobs the candidate qualifies for (experience hard-filter), scored + ranked.
+The jobs that fit a résumé, best match first. Every job that passes the filters and
+the experience check gets its score before the list is cut.
 
 | param | notes |
 |-------|-------|
 | `resume_id` | required |
-| `location`, `title_keyword`, `experience_min`, `max_experience`, `work_model`, `job_type`, `posted_within_days`, `sources` | filters |
+| all filters of the search | same names, same meaning |
 | `match_mode` | `semantic` (default) or `direct` |
-| `limit` | ≤ 200 |
+| `limit` / `offset` | paging, `limit` ≤ 200 |
 
 `semantic` → `0.6×semantic + 0.4×skills`; `direct` → skill overlap only.
-Each result carries `match_score`, `semantic_similarity`,
-`skill_match_percentage`, `matched_skills[]` (with `found_in_resume`), and a
-human-readable `reasoning`.
-
-### `GET /api/jobs/matches`
-Vector ANN + scalar filters, grouped by company; persists results to
-`job_matches`.
+Returns `{ resume_id, candidate_experience_years, total_eligible, eligible_jobs[] }`.
+Each job carries `match_score`, `semantic_similarity`, `skill_match_percentage`,
+`matched_skills[]` (with `found_in_resume`), and a human-readable `reasoning`.
 
 ---
 
-## Subscriptions (continuous alerts)  🔒
+## Job alerts
 
-| method | path | purpose |
-|--------|------|---------|
-| `POST` | `/api/subscriptions` | subscribe a résumé to ongoing alerts (filters, frequency, channel) |
-| `GET` | `/api/subscriptions` | list the candidate's subscriptions |
-| `DELETE` | `/api/subscriptions/{id}` | deactivate |
+New jobs that fit a résumé and its filters, once a day or once a week. An alert starts
+with jobs listed after it was made, and never sends the same job twice.
 
-A scheduled worker scores each subscription against current jobs, dedupes
-against past deliveries, and pushes only the **new** matches.
+### `POST /api/subscriptions`  🔒
+`{ resume_id, filters?, min_score?, frequency?, channel?, destination? }`
+
+- `filters`: the filters of the search, e.g. `{ "roles": ["Backend"], "location": ["Pune, India"] }`.
+- `frequency`: `daily` (default) or `weekly`.
+- `channel`: `email` (default) goes to your own address, after you have clicked the
+  link that this call sends there. `webhook` needs an `https://` address in
+  `destination`; the reply then holds a `signing_secret`, which is shown only once.
+
+`409` when you already have this alert, have ten of them, or when the server can't
+send emails (`email_alerts` in `/api/health`).
+
+### `GET /api/subscriptions`  🔒 · `DELETE /api/subscriptions/{id}`  🔒
+Your running alerts, and stopping one (`204`). `confirmed: false` means that the
+email address still waits for its confirmation.
+
+### `POST /api/subscriptions/stop?token=…`
+Stops an alert with the token from its emails, without a login. `204`.
+
+### `POST /api/auth/confirm-email` · `POST /api/auth/confirm-email/send`  🔒
+Confirm an address with the token from the link (`{ token }`), or send that link again.
+
+### Webhook calls
+`POST` with `{ subscription_id, matches: [{ job_id, title, company, location, job_url, match_score }] }`.
+Answer with any `2xx`; everything else is tried again the next day. Calls are signed
+the [Standard Webhooks](https://www.standardwebhooks.com) way (`webhook-id`,
+`webhook-timestamp`, `webhook-signature`), so its libraries can check them with your
+`signing_secret`.
 
 ---
 
@@ -202,8 +218,8 @@ back `empty`).
 
 ### Scheduled ops  (`X-API-Key`)
 Driven by the GitHub Actions cron: `POST /api/maintenance/stale` (deactivate jobs
-not re-seen in N days), `POST /api/maintenance/alerts?frequency=` (run alert
-subscriptions), and `POST /api/reembed` (re-embed all vectors after a provider
+not re-seen in N days), `POST /api/maintenance/alerts` (send the job alerts that are
+due; returns how many were `sent` and `failed`), and `POST /api/reembed` (re-embed all vectors after a provider
 switch — background; poll `GET /api/reembed/status`).
 
 ---
@@ -211,8 +227,9 @@ switch — background; poll `GET /api/reembed/status`).
 ## Health
 
 ### `GET /api/health`
-`{ status, service, version, commit, database, active_jobs, candidates, ready_resumes, last_refreshed_at }`.
-`commit` is the version of the code that is running.
+`{ status, service, version, commit, database, email_alerts, active_jobs, candidates, ready_resumes, last_refreshed_at }`.
+`commit` is the version of the code that is running; `email_alerts` says whether the
+server can send emails.
 
 ### `GET /api/health/catalogue`
 `{ status, last_refreshed_at }` — `200` while jobs are being refreshed, `503` once

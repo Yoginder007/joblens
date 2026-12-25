@@ -24,6 +24,12 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class LinkToken(BaseModel):
+    """The token of a link that we sent by email."""
+
+    token: str = Field(..., max_length=200)
+
+
 class CandidateResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
