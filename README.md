@@ -111,7 +111,7 @@ frontend/src/
   read in a separate process with hard limits, SSRF-guarded webhook destinations,
   an async SSE status stream, a refresh that recovers by itself, and a memory-aware deploy
   (API-based embeddings instead of a local model) for free-tier hosting.
-- **Frontend craft:** one set of colour names for the light and the dark theme, texts with
+- **Frontend craft:** light or dark like the visitor's device, with one set of colour names and
   enough contrast in both, everything usable with the keyboard and on a small phone,
   live résumé status (SSE), a waking screen for the sleeping free server after which the
   page goes on by itself, and restrained motion that respects `prefers-reduced-motion`.

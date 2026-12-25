@@ -57,7 +57,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the *why*.
   `lib/filters.ts` and `lib/address.ts`. Both pages share it.
 - Colours have names that both themes share (`bg-card`, `text-muted-foreground`, … in
   `app/globals.css`); components use only these. Text needs a contrast of 4.5:1.
-  **Light is the default theme.**
+  The site is light or dark like the visitor's device, until they use the button in the header.
 - Use the shared building blocks (`JobFacts`, `Skills`, `CompanyAvatar`, `Modal`, `.panel`,
   `.field`, …) instead of new markup.
 - Everything has to work with the keyboard and at a width of 320 px. Movement goes behind

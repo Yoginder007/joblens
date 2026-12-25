@@ -219,6 +219,24 @@ test("an address that doesn't exist", async ({ page }) => {
   await expect(page.getByText("of 48 jobs")).toBeVisible();
 });
 
+test("light or dark like the device, until somebody chooses", async ({ page }) => {
+  const html = page.locator("html");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(html).toHaveClass(/\bdark\b/);
+  await page.emulateMedia({ colorScheme: "light" }); // many devices do this in the morning
+  await expect(html).toHaveClass(/\blight\b/);
+
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await page.reload();
+  await expect(html).toHaveClass(/\bdark\b/);
+
+  // Back at the look of the device, the site follows the device again.
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(html).toHaveClass(/\bdark\b/);
+});
+
 for (const theme of ["light", "dark"]) {
   test(`everybody can read and use it (${theme})`, async ({ page }) => {
     test.slow();
