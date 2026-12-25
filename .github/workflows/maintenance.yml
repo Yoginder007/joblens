@@ -1,144 +1,36 @@
-# Scheduled production maintenance.
-#
-# The free-tier deploy runs no Celery beat process, so this workflow drives the
-# pipeline instead: nightly catalogue refresh + stale cleanup, and the job
-# alerts. Requires the SCRAPER_API_KEY repository secret (same value
-# as the Render env var).
+# The live server runs no timetable of its own, so GitHub starts its daily and weekly work.
+# GitHub is often some hours late, and switches this off after 60 days without a commit.
+# Needs the repository secret SCRAPER_API_KEY, with the same value as on the server.
 name: Scheduled maintenance
 
 on:
   schedule:
-    - cron: "30 2 * * *"   # 02:30 UTC daily  — refresh FREE catalogue + stale cleanup
-    - cron: "0 3 * * 1"    # 03:00 UTC Monday — weekly PAID (Apify) scrape
-    - cron: "0 8 * * *"    # 08:00 UTC daily  — job alerts (daily and weekly ones)
-  workflow_dispatch: {}    # manual run (executes all jobs; paid scrape still weekly-guarded)
+    - cron: "17 2 * * *"  # daily: refresh from the free sources
+    - cron: "43 3 * * 1"  # Mondays: the paid searches on LinkedIn and Indeed
+    - cron: "23 8 * * *"  # daily: job alerts
+  workflow_dispatch:
+    inputs:
+      task:
+        description: '"paid" costs money, but only once a week'
+        type: choice
+        options: [refresh, alerts, paid]
+        default: refresh
+
+permissions:
+  contents: read
 
 env:
-  API: https://joblens-api-xi3l.onrender.com
+  TASK: >-
+    ${{ inputs.task || fromJSON('{"17 2 * * *": "refresh", "43 3 * * 1": "paid", "23 8 * * *": "alerts"}')[github.event.schedule] }}
 
 jobs:
-  refresh:
-    name: Refresh catalogue + deactivate stale jobs
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 2 * * *'
+  maintenance:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - name: Wake the server (free tier cold-starts)
-        run: |
-          for i in $(seq 1 12); do
-            curl -sf "$API/api/health" > /dev/null && exit 0
-            sleep 15
-          done
-          echo "server did not wake in time" && exit 1
-
-      - name: Deactivate stale jobs (not re-scraped in 30 days)
-        run: |
-          curl -sf --retry 3 --retry-delay 15 --retry-all-errors \
-            -X POST "$API/api/maintenance/stale?days=30" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}"
-
-      - name: Re-ingest FREE portals (background) — ATS + Adzuna, no per-call cost
-        run: |
-          curl -sf -X POST "$API/api/ingest" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" \
-            -H "Content-Type: application/json" \
-            -d '{"background": true, "tier": "free"}'
-
-      - name: Poll ingest until done (keeps the dyno alive for the run)
-        run: |
-          for i in $(seq 1 40); do
-            sleep 30
-            state=$(curl -sf "$API/api/ingest/status" \
-              -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("state","?"))')
-            echo "poll $i: $state"
-            [ "$state" = "done" ] && break
-            [ "$state" = "failed" ] && exit 1
-          done
-
-      - name: Backfill role taxonomy (reclassify all jobs, drop non-tech)
-        run: |
-          curl -sf --max-time 120 --retry 3 --retry-delay 15 --retry-all-errors \
-            -X POST "$API/api/maintenance/backfill-roles" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}"
-
       - uses: actions/checkout@v7
-        if: always()
-
-      - name: Report sources that failed or returned nothing
-        if: always()
-        run: |
-          curl -sf "$API/api/ingest/status" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" | python3 scripts/report_sources.py
-
-  scrape-paid:
-    name: Weekly Apify (paid) scrape
-    # Serialize after refresh on manual dispatch. The API's weekly guard skips
-    # paid sources if the last paid run was < 7 days ago, so manual dispatches
-    # within the week cost nothing.
-    needs: refresh
-    if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 3 * * 1')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Wake the server
-        run: |
-          for i in $(seq 1 12); do
-            curl -sf "$API/api/health" > /dev/null && exit 0
-            sleep 15
-          done
-          echo "server did not wake in time" && exit 1
-
-      - name: Ingest PAID portals (Apify LinkedIn + Indeed, background)
-        run: |
-          curl -sf -X POST "$API/api/ingest" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" \
-            -H "Content-Type: application/json" \
-            -d '{"background": true, "tier": "paid"}'
-
-      - name: Poll ingest until done (keeps the dyno alive for the run)
-        run: |
-          for i in $(seq 1 40); do
-            sleep 30
-            state=$(curl -sf "$API/api/ingest/status" \
-              -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("state","?"))')
-            echo "poll $i: $state"
-            [ "$state" = "done" ] && exit 0
-            [ "$state" = "failed" ] && exit 1
-          done
-          echo "timed out waiting for ingest" && exit 1
-
-      - uses: actions/checkout@v7
-        if: always()
-
-      - name: Report sources that failed or returned nothing
-        if: always()
-        run: |
-          curl -sf "$API/api/ingest/status" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}" | python3 scripts/report_sources.py
-
-  alerts:
-    name: Send job alerts
-    # Serialize after the scrapes on manual dispatch — running everything in
-    # parallel can overload the single 512 MB dyno. always() keeps this job
-    # alive on scheduled runs where the upstream jobs are skipped.
-    needs: scrape-paid
-    if: always() && (github.event_name == 'workflow_dispatch' || github.event.schedule == '0 8 * * *')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Wake the server
-        run: |
-          for i in $(seq 1 12); do
-            curl -sf "$API/api/health" > /dev/null && exit 0
-            sleep 15
-          done
-          echo "server did not wake in time" && exit 1
-
-      # Daily and weekly ones: each alert knows itself when it is due, so repeating
-      # the call sends nothing twice. Failed ones are tried again tomorrow; the red
-      # run makes GitHub tell the owner.
-      - name: Send the alerts that are due
-        run: |
-          result=$(curl -sf --retry 3 --retry-delay 15 --retry-all-errors \
-            -X POST "$API/api/maintenance/alerts" \
-            -H "X-API-Key: ${{ secrets.SCRAPER_API_KEY }}")
-          echo "$result"
-          [ "$(echo "$result" | jq -r .email)" = on ] || echo "::notice::Email alerts are switched off (DEPLOY.md, step 8)"
-          echo "$result" | jq -e '.failed == 0' > /dev/null || { echo "::error::Some alerts couldn't be sent"; exit 1; }
+      - name: Run the task on the live server
+        run: python3 -u scripts/maintenance.py "$TASK"
+        env:
+          API: https://joblens-api-xi3l.onrender.com
+          SCRAPER_API_KEY: ${{ secrets.SCRAPER_API_KEY }}

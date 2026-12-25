@@ -43,14 +43,15 @@ Keep that connection string for step 2.
    - **Apify (optional — paid LinkedIn/Indeed, weekly):** `APIFY_TOKEN`,
      `APIFY_LINKEDIN_INPUT`, `APIFY_INDEED_INPUT` (copy from `backend/.env.example`).
      Leave `APIFY_TOKEN` blank to disable; the rest of the catalogue still works.
-4. **Deploy.** First boot runs migrations + seeds jobs (`start_prod.sh`), then
-   serves. Watch the logs; when healthy, hit `https://<service>.onrender.com/api/health`.
+4. **Deploy.** The first start creates the tables. About a minute later the server begins
+   to fill the empty database with jobs by itself; `https://<service>.onrender.com/api/health`
+   shows how many there are.
 5. Copy the backend URL (e.g. `https://joblens-api.onrender.com`).
 
 > Free-tier notes: the instance sleeps after ~15 min idle (first request after
 > that takes ~30 s to wake — normal). It runs `EMBEDDING_PROVIDER=gemini` (an
 > HTTP call — no torch in the 512 MB image) and eager Celery (no Redis/worker),
-> both preset in `render.yaml`. After first deploy, run `POST /api/reembed` once.
+> both preset in `render.yaml`.
 
 ---
 
@@ -77,9 +78,10 @@ Keep that connection string for step 2.
 
 - Put the live Vercel URL in the GitHub repo's **About → Website** field and at
   the top of `README.md`.
-- After the first successful seed you can set `SEED_ON_START=false` in Render so
-  redeploys are faster (jobs persist in Neon).
-- To re-seed manually later: Render **Shell** → `python -m app.scripts.seed_prod`.
+- To refresh the jobs at any time: GitHub → **Actions → Scheduled maintenance → Run
+  workflow**, with the task `refresh`.
+- In Render's settings, the **Health Check Path** should be `/api/alive`. It doesn't ask
+  the database, so Neon can sleep when nobody visits.
 
 ## 6. Keeping the free instance warm (optional)
 
@@ -95,7 +97,7 @@ Use a dedicated pinger that honours short intervals instead:
 
 1. Sign up at [cron-job.org](https://cron-job.org) (free, 1-min resolution) or
    [UptimeRobot](https://uptimerobot.com) (free, 5-min).
-2. New job → URL `https://<your-api>.onrender.com/api/health`, method `GET`.
+2. New job → URL `https://<your-api>.onrender.com/api/alive`, method `GET`.
 3. Interval **every 10 min**, restricted to your active hours
    (e.g. 02:30–18:30 UTC ≈ 08:00–24:00 IST).
 
@@ -103,37 +105,38 @@ Keep the window — don't ping 24/7. Render allows 750 free instance-hours/month
 round-the-clock is ~720 h and leaves no headroom for a second service or for
 the maintenance runs below. A ~16 h/day window is ~490 h.
 
-## 7. Scraping sources & cost
+## 7. The daily refresh and what it costs
 
-The catalogue is built from providers on two cadences (GitHub Actions cron):
+`.github/workflows/maintenance.yml` runs `scripts/maintenance.py`:
 
-- **Free (daily, 02:30 UTC):** ATS boards (Greenhouse/Lever/Amazon) + **Adzuna**
-  aggregator. No per-call cost.
-- **Paid (weekly, Mon 03:00 UTC):** **Apify** LinkedIn + Indeed actors
-  (pay-per-result). Throttled in-app to once every 7 days via a `scrape_runs`
-  ledger; `APIFY_MAX_ITEMS` caps results billed per run. Est. ~$1–2/month, within
-  Apify's $5 free monthly credit.
+| When (UTC) | Task | |
+|---|---|---|
+| daily, 02:17 | `refresh` | company boards and Adzuna, free |
+| Mondays, 03:43 | `paid` | LinkedIn and Indeed through **Apify**, paid for each result |
+| daily, 08:23 | `alerts` | job alerts that are due |
 
-Trigger manually (header `X-API-Key: <SCRAPER_API_KEY>`):
-- Free: `POST /api/ingest -d '{"background":true,"tier":"free"}'`
-- Paid: `POST /api/ingest -d '{"background":true,"tier":"paid"}'`
-  (add `"force":true` to bypass the weekly guard).
+You can start each of them by hand under **Actions → Scheduled maintenance → Run workflow**.
 
-> ⏰ Treat those cron times as *earliest*, not exact. GitHub's scheduler has been
-> firing them 1.5–4 h late; the jobs are order-independent and self-wake the
-> instance, so lateness is cosmetic — but the daily alert email lands mid-
-> afternoon IST rather than at 13:30.
+**Cost limits for Apify:** the server allows a paid search once a week, each search ends at
+`APIFY_MAX_ITEMS` results or `APIFY_MAX_USD` dollars, and nothing but the `paid` task starts
+one. Set a monthly limit in your Apify account as well.
+
+**When something goes wrong** the run turns red, and GitHub emails you: a source that can't
+be read, a refresh that doesn't finish, an alert that can't be sent. Sources without a
+matching job are only a warning. Each run shows a table with what every source brought.
+
+> ⏰ GitHub starts these runs up to some hours late. That does no harm, only the alert
+> emails arrive later.
 >
-> Scheduled workflows in a **public** repo are auto-disabled after **60 days with
-> no commits**. Push anything (or re-enable them in the Actions tab) to reset it.
+> Scheduled workflows in a **public** repo are switched off after **60 days without a
+> commit**. The server then still refreshes the free sources by itself, but only when
+> somebody visits. Push anything (or enable them again in the Actions tab).
 
 **Get told when refreshes stop.** A switched-off workflow can't report itself, so
 let something outside GitHub watch it: in UptimeRobot (or cron-job.org with failure
 emails on) add a monitor for `https://<your-api>.onrender.com/api/health/catalogue`,
-once or twice a day. It returns `503` when nothing was refreshed for two days.
-
-After each refresh the workflow also lists its sources: one that can't be read
-**fails the run** (GitHub emails you), one with no matching jobs shows a warning.
+once or twice a day. It returns `503` when half of the sources haven't been read for two
+days, and names them.
 
 ## 8. Email alerts (optional)
 
@@ -169,5 +172,6 @@ the site runs somewhere else. When an alert can't be sent, the daily workflow tu
 | Backend 500 on boot | check `DATABASE_URL` is the full Neon string; check logs for migration errors |
 | "SCRAPER_API_KEY must be a random value…" | set a key of at least 32 characters, in Render and as the GitHub secret |
 | Which version is live? | `commit` in `/api/health` |
-| The "Send job alerts" step fails | the mail settings are wrong, or the port is blocked (use 2525); the reason is in Render's log |
+| The `alerts` run fails | the mail settings are wrong, or the port is blocked (use 2525); the reason is in Render's log |
+| The `refresh` run names a source every day | its job board has moved: look for the new address on the company's career page and change `ingestion/portals.py` |
 | First request very slow | free instance waking from sleep — expected |

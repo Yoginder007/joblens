@@ -7,8 +7,7 @@
 # Memory: free instances have 512 MB, so embeddings come from the Gemini API
 # (EMBEDDING_PROVIDER=gemini — an HTTP call, no torch in the image) and
 # CELERY_TASK_ALWAYS_EAGER=true (no separate worker/Redis).
-# After switching providers, regenerate vectors once:
-#   POST /api/reembed (X-API-Key) → poll GET /api/reembed/status
+# After a change of the provider or the model, all vectors are made anew by themselves.
 services:
   - type: web
     name: joblens-api
@@ -18,7 +17,7 @@ services:
     rootDir: backend
     buildCommand: pip install -r requirements-prod.txt
     startCommand: bash start_prod.sh
-    healthCheckPath: /api/health
+    healthCheckPath: /api/alive    # doesn't ask the database, so that Neon can sleep
     envVars:
       - key: ENVIRONMENT
         value: production
@@ -28,8 +27,6 @@ services:
         value: gemini              # LLM structured extraction; falls back to regex
       - key: CELERY_TASK_ALWAYS_EAGER
         value: "true"
-      - key: VERIFY_JOB_URLS
-        value: "false"            # free dynos cold-start; skip live HEAD checks
       - key: UPLOAD_DIR
         value: /tmp/uploads        # free tier has only ephemeral disk
       - key: PYTHON_VERSION
@@ -71,6 +68,8 @@ services:
         value: misceres~indeed-scraper
       - key: APIFY_MAX_ITEMS
         value: "50"
+      - key: APIFY_MAX_USD         # the most that one search may cost
+        value: "1"
       - key: APIFY_LINKEDIN_INPUT
         sync: false
       - key: APIFY_INDEED_INPUT
