@@ -100,8 +100,7 @@ dispatch requests appeared to delay `maintenance.yml` by 1.5–4 h as well.
 
 Use a dedicated pinger that honours short intervals instead:
 
-1. Sign up at [cron-job.org](https://cron-job.org) (free, 1-min resolution) or
-   [UptimeRobot](https://uptimerobot.com) (free, 5-min).
+1. Sign up at [cron-job.org](https://cron-job.org) (free).
 2. New job → URL `https://<your-api>.onrender.com/api/alive`, method `GET`.
 3. Interval **every 10 min**, restricted to your active hours
    (e.g. 02:30–18:30 UTC ≈ 08:00–24:00 IST).
@@ -137,11 +136,16 @@ matching job are only a warning. Each run shows a table with what every source b
 > commit**. The server then still refreshes the free sources by itself, but only when
 > somebody visits. Push anything (or enable them again in the Actions tab).
 
-**Get told when refreshes stop.** A switched-off workflow can't report itself, so
-let something outside GitHub watch it: in UptimeRobot (or cron-job.org with failure
-emails on) add a monitor for `https://<your-api>.onrender.com/api/health/catalogue`,
-once or twice a day. It returns `503` when half of the sources haven't been read for two
-days, and names them.
+**Get told when refreshes stop.** A switched-off workflow can't report itself, so let
+something outside GitHub ask once a day. At [cron-job.org](https://cron-job.org) (free),
+make a job for `https://<your-api>.onrender.com/api/health/catalogue`, every day at 18:00
+and 18:05, with an email after **2 failures in a row**. The first call may only wake the
+server, because cron-job.org waits 30 seconds at most. The second one gets the answer:
+`503` when half of the sources haven't been read for two days, with their names. The call
+also helps by itself: a server that wakes up with an old list starts a refresh.
+
+Don't ask every few minutes, as many uptime monitors do. This address reads the database,
+which could then never sleep, and Neon's free hours would run out before the month does.
 
 ## 8. Email: job alerts and forgotten passwords (optional)
 

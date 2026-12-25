@@ -279,7 +279,8 @@ minute old.
 ### `GET /api/health/catalogue`
 `{ status, last_refreshed_at, old_sources }`: `200` while jobs are being refreshed, `503`
 once half of the sources haven't been read for two days (nine days for the paid ones).
-Point an uptime monitor at it.
+Let something outside ask it once a day, not every few minutes: it keeps the database awake
+([DEPLOY.md, step 7](DEPLOY.md#7-the-daily-refresh-and-what-it-costs)).
 
 ### `GET /api/health/totals`  (`X-API-Key`)
 `{ candidates, ready_resumes }`
