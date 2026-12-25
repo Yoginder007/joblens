@@ -98,6 +98,7 @@ export default function Results({ match }: { match: MatchFlow }) {
 
       <p className="mt-16 text-center text-xs text-muted-foreground">
         We keep what we read from your résumé, not the file, so that your matches are here when you come back.{" "}
+        {!match.account && <>After 30 days we delete it{health?.email_alerts && ", unless you have a job alert"}.{" "}</>}
         <button type="button" onClick={() => match.openDialog("delete")} className="py-1 underline underline-offset-2 hover:text-foreground">
           {match.account ? "Delete my account" : "Delete my data"}
         </button>

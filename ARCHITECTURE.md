@@ -134,7 +134,9 @@ memory, time, pages and text: a harmful file only stops itself, not the server.
 an existing record: each visit gets a new one. Only a password, or the token of
 that very visit, does. A forgotten password is replaced with a signed link sent to the
 account's address: it works once, for an hour, and ends all other logins. Deleting the
-person deletes their résumés, alerts and logins with them.
+person deletes their résumés, alerts and logins with them. A guest's visit is over when
+its login ends, after 30 days, because then nobody can open it any more. The server
+deletes such visits after each refresh and each start, except those with a running alert.
 
 ## 5. The refresh
 

@@ -10,6 +10,7 @@ from app.core import security
 from app.core.security import hash_password, needs_rehash, verify_password
 from app.domains.candidates.models import Candidate, Login
 from app.domains.candidates.repository import CandidateRepository
+from app.domains.candidates.service import delete_old_visits
 from app.domains.resumes.models import Resume
 from app.domains.subscriptions.models import AlertDelivery, Subscription
 from tests.mailserver import text_of
@@ -267,6 +268,41 @@ def test_guest_form_does_not_tell_who_has_an_account(client, guest, signup):
     account = signup()
     guest("ravi@example.com", "Mallory")  # same answer as for any other email
     assert client.get("/api/candidates/me", headers=bearer(account)).json()["full_name"] == "Ravi"
+
+
+def test_a_guest_visit_is_deleted_when_nobody_can_open_it_any_more(db, tmp_path):
+    now = datetime.now(timezone.utc)
+    unread = tmp_path / "unread.pdf"
+    unread.write_bytes(b"%PDF-")
+
+    def came(name, days_ago, login=None, alert=None, file="", password_hash=None):
+        """``login``: the days it still works. ``alert``: does it still run?"""
+        person = Candidate(
+            full_name=name, email="a@example.com", password_hash=password_hash, created_at=now - timedelta(days=days_ago)
+        )
+        resume = Resume(candidate=person, file_name="cv.pdf", file_path=file, status="ready")
+        db.add_all([person, resume])
+        if login is not None:
+            db.add(Login(candidate=person, token_hash=name, expires_at=now + timedelta(days=login)))
+        if alert is not None:
+            db.add(Subscription(candidate=person, resume=resume, is_active=alert))
+
+    came("over", 31, login=-1, file=str(unread))
+    came("over, signed out", 31)
+    came("over, alert stopped", 31, login=-1, alert=False)
+    came("still open", 29, login=1)
+    came("signed out, but not over", 29)
+    came("from before December 2026", 200, login=5)  # those logins got 30 more days
+    came("alert", 200, login=-1, alert=True)
+    came("account", 200, password_hash="x")
+    db.commit()
+
+    delete_old_visits()
+    left = {"still open", "signed out, but not over", "from before December 2026", "alert", "account"}
+    assert set(db.scalars(select(Candidate.full_name))) == left
+    assert set(db.scalars(select(Candidate.full_name).join(Resume))) == left
+    assert db.scalar(select(func.count(Login.id))) == 3
+    assert not unread.exists()
 
 
 # ── Limits ───────────────────────────────────────────────────────────────────

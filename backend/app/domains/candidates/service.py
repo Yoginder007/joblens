@@ -142,6 +142,23 @@ class CandidateService:
         return candidate, token
 
 
+def delete_old_visits() -> None:
+    """Delete guest visits for good once they are over, with everything in them.
+
+    Runs after each refresh and each start of the server.
+    """
+    try:
+        with SessionLocal() as db:
+            deleted, files = CandidateRepository(db).delete_old_visits(LOGIN_LIFETIME)
+            db.commit()
+        for path in files:
+            delete_file(path)
+        if deleted:
+            logger.info("Deleted %s old guest visits", deleted)
+    except Exception:  # noqa: BLE001 (tried again next time)
+        logger.exception("Deleting old guest visits failed")
+
+
 def allow_email(address: str) -> None:
     """Refuse when we can't send any, or have sent this address enough for now."""
     if not get_settings().email_enabled:

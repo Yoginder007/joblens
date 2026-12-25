@@ -59,7 +59,8 @@
   daily or weekly, by email (confirmed address, one-click stop) or as a signed
   webhook call. Nothing is sent twice, and nothing counts as sent until it was.
 - **Your data stays yours.** The file is deleted once it has been read. One click deletes
-  an account, or a guest's visit, with everything in it.
+  an account, or a guest's visit, with everything in it. After 30 days a guest's visit is
+  deleted automatically, unless it has a job alert.
 - **Always up to date.** A daily refresh adds new jobs and closes the ones that have left
   their company's board. GitHub Actions starts it; when that fails to happen, the server
   notices and starts it by itself.

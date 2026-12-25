@@ -88,6 +88,9 @@ address.
 // 201 — { id, email, full_name, created_at, access_token }
 ```
 
+The visit ends with its token, after 30 days. Then it is deleted, unless it has a
+running alert.
+
 ### `GET /api/candidates/me`  🔒
 Returns the authenticated candidate. `401` without a valid token.
 

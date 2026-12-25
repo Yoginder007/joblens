@@ -4,10 +4,11 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError
+from app.domains.candidates.models import Candidate
 from app.domains.ingestion import service
 from app.domains.ingestion.models import ScrapeRun
 from app.domains.ingestion.portals import PORTALS
@@ -51,6 +52,14 @@ def refresh(db, sources):
         assert run.state != "running" and run.finished_at
         return {result["source"]: result for result in run.results}
     return go
+
+
+@pytest.fixture
+def guests(db):
+    """Counts the guests. At first there is one, whose visit is over."""
+    db.add(Candidate(email="guest@example.com", full_name="Guest", created_at=NOW - timedelta(days=31)))
+    db.commit()
+    return lambda: db.scalar(select(func.count(Candidate.id)))
 
 
 def _open(db) -> list[str]:
@@ -292,6 +301,12 @@ def test_a_server_that_stops_in_the_middle_of_a_paid_search_has_paid(db, paid):
     assert run.paid
 
 
+def test_every_refresh_deletes_old_guest_visits(sources, refresh, guests):
+    assert guests() == 1
+    refresh("Okta")  # which gives no answer
+    assert guests() == 0
+
+
 # ── After a server start ─────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -325,12 +340,12 @@ def test_when_a_refresh_is_overdue(db, started, run, expected):
     assert len(started) == expected
 
 
-def test_otherwise_the_start_only_finishes_the_vectors(db, started, add_jobs, monkeypatch):
+def test_otherwise_the_start_only_tidies_up(db, started, add_jobs, guests, monkeypatch):
     monkeypatch.setattr(get_settings(), "AUTO_REFRESH", None)  # its value on a developer's computer
     job, = add_jobs(1)
     service.catch_up(0)
     db.refresh(job)
-    assert started == [] and job.vector_key
+    assert started == [] and job.vector_key and guests() == 0
 
 
 # ── The endpoints ────────────────────────────────────────────────────────────

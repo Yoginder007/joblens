@@ -1,11 +1,12 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_token
 from app.domains.candidates.models import Candidate, Login
+from app.domains.resumes.models import Resume
 
 
 class CandidateRepository:
@@ -37,3 +38,20 @@ class CandidateRepository:
                 Login.candidate_id == candidate_id, Login.expires_at <= datetime.now(timezone.utc)
             )
         )
+
+    def delete_old_visits(self, lifetime: timedelta) -> tuple[int, list[str]]:
+        """Delete the guests who can't come back. Returns how many, and their files nobody has read.
+
+        They came longer ago than ``lifetime``, and no login of theirs works any more. Those
+        with a running alert stay.
+        """
+        now = datetime.now(timezone.utc)
+        over = and_(
+            Candidate.password_hash.is_(None),
+            Candidate.created_at < now - lifetime,
+            ~Candidate.logins.any(Login.expires_at > now),
+            ~Candidate.subscriptions.any(is_active=True),
+        )
+        files = self.db.scalars(select(Resume.file_path).join(Candidate).where(over, Resume.file_path != "")).all()
+        visits = self.db.execute(delete(Candidate).where(over).execution_options(synchronize_session=False))
+        return visits.rowcount, list(files)

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.exceptions import ConflictError
+from app.domains.candidates.service import delete_old_visits
 from app.domains.ingestion.facts import read_facts
 from app.domains.ingestion.models import ScrapeRun
 from app.domains.ingestion.portals import PORTALS, Portal, portals_by_tier
@@ -110,7 +111,7 @@ def is_silent(run: ScrapeRun) -> bool:
 
 
 def catch_up(wait_s: float = 60) -> None:
-    """After a server start: refresh if that is overdue, otherwise finish the vectors.
+    """After a server start: refresh if that is overdue, otherwise only tidy up.
 
     Nobody else would notice that the timer has stopped. GitHub switches it off in a
     repository without changes.
@@ -129,7 +130,7 @@ def catch_up(wait_s: float = 60) -> None:
         if run_id:
             refresh(run_id)
         else:
-            vectors.repair()
+            _tidy_up()
     except ConflictError:
         pass  # another server is at it
     except Exception:  # noqa: BLE001
@@ -179,7 +180,13 @@ def refresh(run_id: uuid.UUID) -> None:
         _report(run_id, results=results, state=state, paid=paid, finished_at=datetime.now(timezone.utc))
         forget_options()
     logger.info("Refresh %s: %s", state, results)
-    vectors.repair()
+    _tidy_up()
+
+
+def _tidy_up() -> None:
+    """After each refresh, and after a server start without one."""
+    delete_old_visits()
+    vectors.repair()  # can take hours
 
 
 def _report(run_id: uuid.UUID, **values) -> None:

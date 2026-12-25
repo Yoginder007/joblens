@@ -98,6 +98,7 @@ test.describe("Match", () => {
     await page.getByRole("button", { name: "Save" }).click();
     await expect.poll(() => matches(page).count()).toBeLessThan(before);
 
+    await expect(page.getByText("After 30 days we delete it, unless you have a job alert.")).toBeVisible();
     await page.getByRole("button", { name: "Delete my data" }).click();
     await dialog(page).getByRole("button", { name: "Delete everything" }).click();
     await expect(dialog(page)).toContainText("We have deleted everything about you.");
@@ -163,6 +164,7 @@ test("an account: sign up, alert, forgotten password, delete", async ({ page }) 
 
   await page.goto("/match");
   await expect(page.getByRole("heading", { name: "Your matches" })).toBeVisible();
+  await expect(page.getByText("After 30 days")).toBeHidden(); // that is for guests
   await page.getByRole("button", { name: "Delete my account" }).click();
   await dialog(page).getByRole("button", { name: "Delete everything" }).click();
   await expect(dialog(page)).toContainText("We have deleted everything about you.");
