@@ -56,8 +56,15 @@ _BUSINESS = _words(
     r"|product (?:owner|marketing|designer|design|management|operations)|designers?|recruiters?|recruiting|sourcer|accountants?|accounting|lawyer|counsel|attorney"
     r"|business (?:analyst|development|operations|partner)|corporate development|financial analyst|sales development|(?:sdr|bdr)|inside sales"
     r"|writers?|editors?|copywriters?|evangelist|advocate|trainers?|teachers?|instructors?|ambassador|receptionist|payroll|underwriter"
-    r"|(?:civil|mechanical|electrical|chemical|structural|hvac|automobile|mining|biomedical|industrial|process|manufacturing) engineers?"
 )
+# Engineers of buildings and machines. Amazon lists those who build and run its data centers
+# next to its software jobs.
+_BUILDINGS = _words(
+    r"data cent(?:er|re)s? (?:engineering )?(?:operations?|facilit(?:y|ies))|dceo|commissioning|construction|facilit(?:y|ies)|colo(?:cation)?"
+    r"|(?:civil|mechanical|mech|electrical|hvac|environmental|enviro)(?: \w+){0,2} engineers?"
+    r"|(?:chemical|structural|automobile|mining|biomedical|industrial|process|manufacturing|controls(?: systems?)?|control systems?|ict design) engineers?"
+)
+_SOFTWARE = _words(r"software|developers?|programmers?|sde|security|access|cloud")
 
 # The word that decides what the work is. Tried in this order on the title up to the first
 # comma or dash, then on all of it: "Frontend Engineer, Data Platform" is Frontend.
@@ -81,9 +88,9 @@ _KINDS: list[tuple[str, re.Pattern[str]]] = [
         r"machine[ -]?learning|ml|mle|mlops|ai|artificial intelligence|deep learning|data scien\w+|applied scien\w+|computer vision|nlp|llms?"
         r"|gen ?ai|generative ai|research (?:scientist|engineer)"
     )),
-    ("Data", _words(r"data|big data|etl|analytics|bi|business intelligence|databases?|dba|snowflake|databricks|spark|hadoop")),
+    ("Data", _words(r"data(?! cent(?:er|re))|big data|etl|analytics|bi|business intelligence|databases?|dba|snowflake|databricks|spark|hadoop")),
     ("DevOps / SRE", _words(
-        r"devops|sre|(?:site )?reliability|platform (?:software )?engineer(?:ing)?|infra(?:structure)?|cloud|kubernetes|linux|systems? admin\w*"
+        r"devops|sre|(?:site )?reliability|platform (?:software )?engineer(?:ing)?|infra(?:structure)?|data cent(?:er|re)|cloud|kubernetes|linux|systems? admin\w*"
         r"|sysadmin|network\w*|release engineer|build engineer|production engineer|observability|terraform"
     )),
     ("Embedded / Systems", _words(
@@ -126,7 +133,7 @@ def classify_role(title: str | None) -> str:
     title = re.sub(r"\s+", " ", (title or "").lower().replace("&", " and ").replace("fullstack", "full stack")).strip()
     # "Frontend Engineer, Data Platform", "SDE II - Payments", "Engineer (Security)"
     main = re.split(r"\s*(?:[,|;:(\[–—]| - |- | -)\s*", title, maxsplit=1)[0] or title
-    if _BUSINESS.search(main):
+    if _BUSINESS.search(main) or (_BUILDINGS.search(main) and not _SOFTWARE.search(main)):
         return OTHER
     if _MANAGEMENT.search(title):
         return "Engineering Management"

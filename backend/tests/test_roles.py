@@ -40,6 +40,21 @@ from app.services.roles import classify_role, taxonomy_order
     # They sound like engineering, or like something else, but aren't
     ("Senior Product Marketing Lead", "Other"),
     ("Talent Acquisition Partner", "Other"),
+    # Engineers of buildings and machines
+    ("Data Center Engineering Operations Engineer, DCEO, BOM", "Other"),
+    ("Data Centre Engineering Operations (DCEO) Facility Manager, Infraops", "Other"),
+    ("Commissioning Engineer, APJC Commissioning", "Other"),
+    ("Construction Cost Engineer, Cost Control", "Other"),
+    ("Sr. Mech Colo Regional Engineer, CRE", "Other"),
+    ("Snr. Regional Enviro Engineer, AWS Environmental", "Other"),
+    ("Controls System Engineer, APAC Controls Deployment and Service Team", "Other"),
+    ("ICT Design Engineer, DC Design Engineering", "Other"),  # cables and shafts
+    ("Process Engineer", "Other"),
+    # The same words, but software all the same
+    ("Industrial Edge Software Engineer", "Software Engineering"),
+    ("Software Development Engineer, Data Center Operations", "DevOps / SRE"),
+    ("Data Center Network Engineer", "DevOps / SRE"),
+    ("Security Controls Engineer", "Security"),
     ("", "Other"),
     (None, "Other"),
 ])
