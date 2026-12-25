@@ -1,37 +1,35 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useAddress } from "./address";
 import {
-  ApiError,
-  getEligibleJobs,
-  listResumes,
-  startGuestVisit,
-  uploadResume,
-  waitForResume,
-  type EligibleJobsResponse,
-  type Resume,
-  type SearchFilters,
-} from "@/lib/api";
-import { getSession, saveLogin, setSession, useSession } from "@/lib/session";
+  ApiError, correctYears, getMatches, listResumes, startGuestVisit, uploadResume, waitForResume, type Resume,
+} from "./api";
+import { toParams } from "./filters";
+import { getSession, saveLogin, setSession, signOut, useSession, type Session } from "./session";
+import { useAnswer } from "./useAnswer";
 
-/** Where the person is: filling in the form, waiting, or looking at the jobs. */
-export type MatchPhase = "configure" | "processing" | "results";
 export type MatchStatus = "uploading" | Resume["status"];
+
+const FIRST = 50; // matches to start with
+export const MOST = 200; // the server gives no more at once
 
 const loginEnded = (e: unknown) => e instanceof ApiError && e.status === 401;
 
 /**
- * From a résumé to the jobs that fit: everything the "Match" page remembers and does.
+ * From a résumé to the jobs that fit: what the "Match" page remembers and does.
+ * It lives outside of that page, so nothing is lost on a visit to "Browse".
  *
- * `active` says whether that page is open, `askForLogin` opens the log-in box.
+ * `active` says whether the page is open, `askForLogin` opens the log-in box.
  */
 export function useMatchFlow(active: boolean, askForLogin: () => void) {
   const session = useSession();
-  const [phase, setPhase] = useState<MatchPhase>("configure");
+  const { filters, mode } = useAddress();
   const [step, setStep] = useState(0); // of the form
-  const [status, setStatus] = useState<MatchStatus>("uploading");
+  const [editing, setEditing] = useState(false); // the form, although there is a résumé
+  const [status, setStatus] = useState<MatchStatus | null>(null); // set while a résumé is being read
   const [error, setError] = useState<string | null>(null);
-  const [results, setResults] = useState<{ jobs: EligibleJobsResponse; filters: SearchFilters } | null>(null);
+  const running = useRef<AbortController | null>(null);
 
   // What a guest types; until then their last visit fills it in.
   const [typedName, setFullName] = useState<string | null>(null);
@@ -45,104 +43,152 @@ export function useMatchFlow(active: boolean, askForLogin: () => void) {
   const [file, setFile] = useState<File | null>(null);
   // A résumé the server has read before can be matched again without the file.
   const [saved, setSaved] = useState<{ owner: string; resume: Resume | null } | null>(null);
-  const savedResume = saved && saved.owner === login?.candidateId ? saved.resume : null;
+  const resume = saved && saved.owner === login?.candidateId ? saved.resume : null;
+  const looking = !!session && saved?.owner !== session.candidateId;
 
-  const filters = useRef<SearchFilters>({});
-  const running = useRef<AbortController | null>(null);
+  const phase = status ? "processing"
+    : editing ? "configure"
+    : looking ? "looking"
+    : resume?.status === "ready" ? "results"
+    : "configure";
 
-  // Look for that résumé when the form is opened, once per person.
-  const unknown = active && phase === "configure" && saved?.owner !== session?.candidateId;
+  /** The server doesn't know this login any more. */
+  const endLogin = useCallback((who: Session) => {
+    if (getSession()?.token === who.token) setSession(null);
+    if (who.account) askForLogin();
+  }, [askForLogin]);
+
+  // Look for that résumé when the page is opened, once per person.
   useEffect(() => {
-    if (!unknown || !session) return;
+    if (!active || !looking || !session) return;
     let current = true;
+    const found = (last: Resume | null) => current && setSaved({ owner: session.candidateId, resume: last });
     listResumes(session.token).then(
-      (resumes) => {
-        const last = resumes.find((r) => r.status !== "failed") ?? null;
-        if (current) setSaved({ owner: session.candidateId, resume: last });
-      },
-      () => {} // then the person chooses a file
+      (resumes) => found(resumes.find((r) => r.status !== "failed") ?? null),
+      (e) => {
+        if (current && loginEnded(e)) endLogin(session);
+        else found(null); // then the person chooses a file
+      }
     );
     return () => { current = false; };
-  }, [unknown, session]);
+  }, [active, looking, session, endLogin]);
+
+  // ── The jobs ──
+
+  const [more, setMore] = useState({ list: "", limit: FIRST });
+  let list: string | null = null; // which jobs we ask for
+  if (active && phase === "results" && resume) {
+    const params = toParams(filters);
+    params.set("resume_id", resume.id);
+    params.set("match_mode", mode);
+    list = params.toString();
+  }
+  const limit = more.list === list ? more.limit : FIRST;
+  const ask = useCallback(
+    (question: string) => getMatches(login?.token ?? "", question).catch((e) => {
+      if (login && loginEnded(e)) endLogin(login);
+      throw e;
+    }),
+    [login, endLogin]
+  );
+  const answer = useAnswer(list && `${list}&limit=${limit}`, ask);
+
+  // ── What the person can do ──
 
   const run = async () => {
     const { signal } = (running.current = new AbortController());
-    const used = filters.current;
     let who = login;
     const guestVisit = async () => (who = saveLogin(await startGuestVisit(email, fullName), false));
 
     setError(null);
-    setStatus("uploading");
-    setPhase("processing");
     try {
-      who ??= await guestVisit();
-      let resume = savedResume;
-      if (file) {
-        resume = await uploadResume(who.token, file, signal).catch(async (e) => {
-          // A guest visit that has ended starts again by itself. An account has to log in.
-          if (who?.account || !loginEnded(e)) throw e;
-          return uploadResume((await guestVisit()).token, file, signal);
-        });
+      let next = resume;
+      if (file || next?.status !== "ready") {
+        setStatus(file ? "uploading" : "processing");
+        who ??= await guestVisit();
+        if (file) {
+          next = await uploadResume(who.token, file, signal).catch(async (e) => {
+            // A guest visit that has ended starts again by itself. An account has to log in.
+            if (who?.account || !loginEnded(e)) throw e;
+            return uploadResume((await guestVisit()).token, file, signal);
+          });
+        }
+        if (!next) throw new Error("Please choose your résumé first.");
+        next = await waitForResume(who.token, next.id, setStatus, signal);
+        // Searching again needs no second upload.
+        setSaved({ owner: who.candidateId, resume: next });
+        setFile(null);
+        await new Promise((done) => setTimeout(done, 450)); // time to see "Ready!"
+        if (signal.aborted) return;
       }
-      if (!resume) return setPhase("configure"); // the button is off without one
-
-      if (resume.status !== "ready") resume = await waitForResume(who.token, resume.id, setStatus, signal);
-      setStatus("ready");
-      // Searching again with other preferences needs no second upload.
-      setSaved({ owner: who.candidateId, resume });
-      setFile(null);
-
-      const [jobs] = await Promise.all([
-        getEligibleJobs(who.token, resume.id, used, signal),
-        new Promise((done) => setTimeout(done, 450)), // time to see "Ready!"
-      ]);
-      if (signal.aborted) return;
-      setResults({ jobs, filters: used });
-      setPhase("results");
+      setStatus(null);
+      setEditing(false);
     } catch (e) {
       if (signal.aborted) return;
+      setStatus(null);
+      setEditing(true);
       let message = e instanceof Error ? e.message : "Something went wrong";
-      if (loginEnded(e)) {
-        if (getSession()?.token === who?.token) setSession(null);
-        if (who?.account) askForLogin();
-        else {
+      if (who && loginEnded(e)) {
+        endLogin(who);
+        if (!who.account) {
           message = "Your last visit has ended. Please upload your résumé again.";
           setStep(0);
         }
       }
       setError(message);
-      setPhase("configure");
     }
   };
 
   /** Back to the form, with everything still filled in. */
   const back = (toStep = 0) => {
     running.current?.abort();
+    setStatus(null);
     setError(null);
     setStep(toStep);
-    setPhase("configure");
+    setEditing(true);
   };
 
-  /** Forget this person, for example when they sign out. */
-  const reset = () => {
+  /** Sign out, or "that's not me". */
+  const forget = () => {
+    signOut();
     back();
-    setResults(null);
+    setEditing(false);
     setFile(null);
     setSaved(null);
     setFullName(null);
     setEmail(null);
   };
 
+  /** The years of experience, as the person says them. null: "I'd rather not say". */
+  const setYears = async (years: number | null) => {
+    if (!login || !resume) return;
+    const corrected = await correctYears(login.token, resume.id, years);
+    setSaved({ owner: login.candidateId, resume: corrected });
+    answer.retry();
+  };
+
   return {
     account: session?.account ? session : null,
     knownGuest: !!login && !login.account,
-    phase, step, setStep, status, error, results,
+    login, phase, step, setStep, status, error, resume, file, setFile,
     fullName, setFullName, email, setEmail,
-    file, setFile, savedResume,
-    setFilters: (next: SearchFilters) => { filters.current = next; },
-    run, back, reset,
+    /** Those of another person or résumé are never shown while new ones are loading. */
+    matches: answer.data?.resume_id === resume?.id ? answer.data : undefined,
+    loading: answer.loading, slow: answer.slow, problem: answer.error, retry: answer.retry,
+    limit, showMore: () => list && setMore({ list, limit: Math.min(limit * 2, MOST) }),
+    run, back, forget, setYears,
+    showMatches: () => { setEditing(false); setFile(null); },
     dismissError: () => setError(null),
   };
 }
 
 export type MatchFlow = ReturnType<typeof useMatchFlow>;
+
+/** Filled by SiteShell. */
+export const MatchContext = createContext<MatchFlow | null>(null);
+
+export function useMatch(): MatchFlow {
+  const match = useContext(MatchContext);
+  if (!match) throw new Error("useMatch only works inside of SiteShell");
+  return match;
+}

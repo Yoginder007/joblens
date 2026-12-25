@@ -34,9 +34,9 @@ backend/app/
   workers/     Celery app · tasks · beat schedules
   alembic/     migrations (own the Postgres schema)
 frontend/src/
-  app/         App-Router pages, theme, icon
-  components/  UI components
-  lib/         api client · session · motion
+  app/         pages, theme, icon
+  components/  the building blocks of the pages
+  lib/         API client · filters and web address · login · match flow
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the *why*.
@@ -53,12 +53,15 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the *why*.
 
 **TypeScript / React**
 - Components are typed; API calls go through `lib/api.ts` (single source for the contract).
-- Theming is monochrome (shadcn-ui tokens — `bg-card`, `bg-muted`,
-  `text-foreground`, `border-border`, …) plus legacy `--fg`/`--bg` CSS-variable
-  utilities (`.glass`, `.bg-accent`, `on-accent`). **Light is the default theme.**
-- Keep the company-chip, skill-chips and meta-pill primitives shared (e.g.
-  `CompanyAvatar`) — don't re-roll per-card markup.
-- Respect `prefers-reduced-motion`; reuse the easings in `lib/motion.ts`.
+- What a visitor has chosen (filters, sorting, page, open job) lives in the web address:
+  `lib/filters.ts` and `lib/address.ts`. Both pages share it.
+- Colours have names that both themes share (`bg-card`, `text-muted-foreground`, … in
+  `app/globals.css`); components use only these. Text needs a contrast of 4.5:1.
+  **Light is the default theme.**
+- Use the shared building blocks (`JobFacts`, `Skills`, `CompanyAvatar`, `Modal`, `.panel`,
+  `.field`, …) instead of new markup.
+- Everything has to work with the keyboard and at a width of 320 px. Movement goes behind
+  `motion-safe:`.
 
 ## Testing & checks (run before every commit)
 
@@ -72,11 +75,12 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/test pytest
 # Frontend
 cd frontend
 npm run lint
+npm test
 npm run build      # also type-checks
 ```
 
 CI (GitHub Actions) runs the backend tests on SQLite and on Postgres with pgvector,
-plus the frontend lint and build, on every push to `main` and to `check/…` branches.
+plus the frontend checks, on every push to `main` and to `check/…` branches.
 
 ## Commit conventions
 

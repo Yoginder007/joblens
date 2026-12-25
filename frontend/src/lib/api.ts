@@ -1,7 +1,7 @@
 /* All calls to the backend. API.md describes the endpoints; those marked with a
  * lock there take the token of the current login (lib/session.ts). */
-
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import type { JobFilters } from "./filters";
+import { API_BASE, whenAwake } from "./server";
 
 /** A refused request, in words that can be shown to the person. */
 export class ApiError extends Error {
@@ -20,99 +20,70 @@ async function refusal(res: Response): Promise<ApiError> {
 }
 
 interface CallOptions {
-  method?: "GET" | "POST" | "DELETE";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   token?: string;
   json?: unknown;
   form?: FormData;
   /** Lets the person cancel. */
   signal?: AbortSignal;
+  /** Keep asking while the server doesn't answer. Only for calls that change nothing. */
+  patient?: boolean;
 }
 
-/** One call that needs a login or changes something. Public lists use publicGet. */
-async function call<T>(path: string, { method, token, json, form, signal }: CallOptions = {}): Promise<T> {
+async function call<T>(path: string, options: CallOptions = {}): Promise<T> {
+  const { method, token, json, form, signal, patient } = options;
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (json !== undefined) headers["Content-Type"] = "application/json";
-  let res: Response;
-  try {
-    res = await fetch(API_BASE + path, {
-      method, headers, signal, body: json !== undefined ? JSON.stringify(json) : form,
-    });
-  } catch (e) {
-    if (signal?.aborted) throw e;
-    throw new Error("Can't reach the server. Please check your connection and try again.");
-  }
-  if (!res.ok) throw await refusal(res);
-  return res.status === 204 ? (undefined as T) : res.json();
-}
+  const body = json !== undefined ? JSON.stringify(json) : form;
 
-/* ── Client-side GET cache + in-flight dedupe ──────────────────────────────────
- * Public, idempotent GETs (job search, filter options, boards…) are cached in
- * memory with a short TTL and deduped while in flight. This is what makes tab
- * switches feel instant: returning to Browse after the Match flow no longer
- * re-fetches page 0 + facets, and the filter-option catalogue (requested by both
- * the match and browse filter UIs) is fetched once and shared. Authenticated /
- * mutating endpoints deliberately bypass this. */
-interface CacheEntry<T> {
-  value: T;
-  expires: number;
-}
-const _cache = new Map<string, CacheEntry<unknown>>();
-const _inflight = new Map<string, Promise<unknown>>();
-// Bounded: distinct search-param combos accumulate over a long session.
-const _CACHE_MAX_ENTRIES = 80;
-
-async function cachedGet<T>(key: string, ttlMs: number, fetcher: () => Promise<T>): Promise<T> {
-  const now = Date.now();
-  const hit = _cache.get(key) as CacheEntry<T> | undefined;
-  if (hit && hit.expires > now) return hit.value;
-
-  const flying = _inflight.get(key) as Promise<T> | undefined;
-  if (flying) return flying;
-
-  const p = fetcher()
-    .then((value) => {
-      if (_cache.size >= _CACHE_MAX_ENTRIES) {
-        // Map preserves insertion order — drop the oldest entry.
-        const oldest = _cache.keys().next().value;
-        if (oldest !== undefined) _cache.delete(oldest);
-      }
-      _cache.set(key, { value, expires: Date.now() + ttlMs });
-      return value;
-    })
-    .finally(() => {
-      _inflight.delete(key);
-    });
-  _inflight.set(key, p);
-  return p;
-}
-
-/* ── Cold-start-aware fetch for public GETs ────────────────────────────────────
- * The free-tier backend sleeps when idle; the first requests of a session hit
- * a server that's still booting (network errors / 502-504 from the proxy).
- * Retrying idempotent GETs with backoff means content pops in by itself the
- * moment the backend wakes — no manual refresh. Mutating/authenticated calls
- * deliberately do NOT retry (they run after the app is interactive). */
-const _RETRYABLE_STATUS = new Set([502, 503, 504]);
-
-async function publicGet<T>(path: string, retryForMs = 90_000): Promise<T> {
-  const deadline = Date.now() + retryForMs;
-  let delay = 1_500;
-  for (;;) {
-    let res: Response | null = null;
+  let giveUpAt = 0;
+  for (let pause = 1_500; ; pause = Math.min(pause * 1.7, 8_000)) {
+    let res: Response | undefined;
     try {
-      res = await fetch(API_BASE + path);
-    } catch {
-      res = null; // network error — offline or cold start
+      res = await fetch(API_BASE + path, { method, headers, signal, body });
+    } catch (e) {
+      if (signal?.aborted) throw e;
     }
-    if (res?.ok) return res.json();
-    if (res && !_RETRYABLE_STATUS.has(res.status)) throw await refusal(res);
-    if (Date.now() + delay >= deadline) {
-      throw new Error("Server unreachable — it may still be waking up. Please retry in a moment.");
+    if (res?.ok) return res.status === 204 ? (undefined as T) : res.json();
+    const noAnswer = !res || [502, 503, 504].includes(res.status);
+    if (noAnswer && patient && !giveUpAt) {
+      await whenAwake(); // on the first visit it may still be starting
+      giveUpAt = Date.now() + 90_000; // or it has fallen asleep since
     }
-    await sleep(delay);
-    delay = Math.min(delay * 1.7, 8_000);
+    if (!noAnswer || Date.now() + pause > giveUpAt) {
+      if (res) throw await refusal(res);
+      throw new Error("Can't reach the server. Please check your connection and try again.");
+    }
+    await sleep(pause);
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+/* ── Public lists ─────────────────────────────────────────────────────────────
+ * Answers are kept for a while, and a question that is on its way isn't asked
+ * twice. So going back to a page, or to "Browse", shows it at once. */
+
+const MOST_KEPT = 80;
+const kept = new Map<string, { answer: Promise<unknown>; until: number }>();
+
+function publicGet<T>(path: string, keepForS: number): Promise<T> {
+  const known = kept.get(path);
+  if (known && known.until > Date.now()) return known.answer as Promise<T>;
+
+  const answer = call<T>(path, { patient: true });
+  const entry = { answer, until: Infinity };
+  kept.delete(path);
+  kept.set(path, entry);
+  if (kept.size > MOST_KEPT) kept.delete(kept.keys().next().value!); // the oldest one
+  answer.then(
+    () => { entry.until = Date.now() + keepForS * 1000; },
+    () => { if (kept.get(path) === entry) kept.delete(path); }
+  );
+  return answer;
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -122,7 +93,6 @@ export interface NewLogin {
   id: string;
   email: string;
   full_name: string;
-  created_at: string;
   access_token: string;
 }
 
@@ -133,141 +103,104 @@ export interface Resume {
   /** Why it failed, written for the person. */
   error?: string | null;
   created_at: string;
+  /** What we read from it. */
+  parsed_data?: Profile | null;
 }
 
-export interface MatchedSkill {
-  skill: string;
-  found_in_resume: boolean;
-  required: boolean;
+export interface Profile {
+  current_title?: string | null;
+  total_years_experience?: number | null;
+  technical_skills?: { category: string; skills: string[] }[];
+  /** "regex": only simple rules could read it, so skills may be missing. */
+  parser?: string;
 }
 
-export interface EligibleJob {
-  job_id: string;
+/** A job in a list. Whatever the posting doesn't say is null. */
+export interface JobSummary {
+  id: string;
   title: string;
   company: string;
-  description: string | null;
-  source: string | null;
   location: string | null;
+  summary: string | null;
+  role_category: string | null;
+  technical_skills: string[];
   required_experience_years: number | null;
-  technical_skills: string[] | null;
+  work_model: string | null;
+  job_type: string | null;
+  salary_min: string | null;
+  salary_max: string | null;
+  salary_currency: string | null;
+  source: string;
   job_url: string | null;
+  posted_date: string | null;
+  /** When we first saw it. */
+  scraped_at: string;
+  is_active: boolean;
+}
+
+export interface JobDetail extends JobSummary {
+  description: string;
+}
+
+export interface Match extends JobSummary {
   match_score: number;
-  reasoning: string;
+  /** How close the texts are, in percent. null when we can't tell yet. */
   semantic_similarity: number | null;
   skill_match_percentage: number;
-  matched_skills: MatchedSkill[];
-  work_model: string | null;
-  industry: string | null;
-  job_type: string | null;
-  role_category: string | null;
+  matched_skills: { skill: string; found_in_resume: boolean }[];
+  /** The score in words. */
+  reasoning: string;
 }
 
-export interface EligibleJobsResponse {
+export interface Matches {
   resume_id: string;
-  candidate_experience_years: number | null;
+  /** All of them, also those that aren't loaded yet. */
   total_eligible: number;
-  eligible_jobs: EligibleJob[];
+  eligible_jobs: Match[];
 }
 
-export interface SearchFilters {
-  location?: string;
-  title_keyword?: string;
-  experience_min?: number;
-  max_experience?: number;
-  work_model?: string;
-  job_type?: string;
-  roles?: string[];
-  posted_within_days?: number;
-  sources?: string[];
-  match_mode?: "semantic" | "direct";
-}
-
-export interface FacetCounts {
+/** Number of jobs for each choice of a filter. */
+export interface Counts {
   work_model: Record<string, number>;
-  experience_ranges: Record<string, number>;
-  industries: Record<string, number>;
   job_types: Record<string, number>;
-  posted_within: Record<string, number>;
-  sources: Record<string, number>;
   roles: Record<string, number>;
+  sources: Record<string, number>;
+  /** By years, and "unknown". */
+  experience: Record<string, number>;
+  /** "24h", "3d", "7d", "14d", "30d" and "90d". */
+  posted_within: Record<string, number>;
 }
 
-export interface RecentJob {
-  id: string;
-  title: string;
-  company: string;
-  description: string;
-  required_experience_years: number | null;
-  technical_skills: string[] | null;
-  salary_min: number | null;
-  salary_max: number | null;
-  location: string | null;
-  job_url: string | null;
-  source: string;
-  source_id: string;
-  posted_date: string | null;
-  scraped_at: string | null;
-  is_active: boolean;
-  is_remote?: boolean;
-  work_model?: string | null;
-  industry?: string | null;
-  company_rating?: number | null;
-  company_size?: string | null;
-  job_type?: string | null;
-  role_category?: string | null;
-}
-
-export interface SearchV2Response {
+export interface JobPage {
   total: number;
-  jobs: RecentJob[];
-  facets: FacetCounts | null;
+  jobs: JobSummary[];
+  facets: Counts | null;
 }
 
-export interface SearchV2Filters {
-  q?: string;
-  location?: string;
-  work_model?: string;
-  salary_min?: number;
-  salary_max?: number;
-  experience_min?: number;
-  experience_max?: number;
-  posted_within_days?: number;
-  industry?: string;
-  job_type?: string;
-  roles?: string[];
-  sources?: string[];
-  companies?: string[];
-  sort_by?: "relevance" | "date" | "salary";
-  include_facets?: boolean;
-  limit?: number;
-  offset?: number;
+/** What the open jobs offer to choose from. */
+export interface SearchOptions {
+  places: { name: string; also: string[]; jobs: number }[];
+  companies: string[];
+  keywords: string[];
+  roles: string[];
 }
 
-export interface Subscription {
+export interface Portal {
+  company: string;
+  group: "india" | "global" | "aggregator";
+  /** Open ones. */
+  jobs: number;
+}
+
+export interface Alert {
   id: string;
-  resume_id: string;
-  filters: Record<string, unknown>;
+  filters: JobFilters;
   min_score: number;
-  frequency: string;
-  channel: string;
+  frequency: "daily" | "weekly";
+  channel: "email" | "webhook";
   destination: string | null;
-  is_active: boolean;
-  last_run_at: string | null;
-  created_at: string;
-}
-
-export interface SubscriptionCreate {
-  resume_id: string;
-  filters?: {
-    location?: string;
-    title_keyword?: string;
-    work_model?: string;
-    sources?: string[];
-  };
-  min_score?: number;
-  frequency?: "instant" | "daily" | "weekly";
-  channel?: "email" | "webhook";
-  destination?: string;
+  /** False until the person has clicked the link in our email. */
+  confirmed: boolean;
 }
 
 // ── People ───────────────────────────────────────────────────────────────────
@@ -302,7 +235,12 @@ export function uploadResume(token: string, file: File, signal?: AbortSignal): P
 
 /** The person's résumés, newest first. */
 export function listResumes(token: string): Promise<Resume[]> {
-  return call("/api/resumes", { token });
+  return call("/api/resumes", { token, patient: true });
+}
+
+/** The person knows better than our reader. null: "I'd rather not say". */
+export function correctYears(token: string, resumeId: string, years: number | null): Promise<Resume> {
+  return call(`/api/resumes/${resumeId}`, { method: "PATCH", token, json: { total_years_experience: years } });
 }
 
 /** Follow a new résumé until it has been read. */
@@ -354,87 +292,59 @@ async function followStream(
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((done) => setTimeout(done, ms));
+// ── Jobs ─────────────────────────────────────────────────────────────────────
+
+/** One page of open jobs. The query is that of `GET /api/jobs/search`. */
+export function searchJobs(query: string): Promise<JobPage> {
+  return publicGet(`/api/jobs/search?${query}`, 60);
 }
 
-// ── Matching ─────────────────────────────────────────────────────────────────
-
-export function getEligibleJobs(
-  token: string,
-  resumeId: string,
-  filters: SearchFilters,
-  signal?: AbortSignal
-): Promise<EligibleJobsResponse> {
-  const params = new URLSearchParams({ resume_id: resumeId });
-  if (filters.location) params.set("location", filters.location);
-  if (filters.title_keyword) params.set("title_keyword", filters.title_keyword);
-  if (filters.experience_min !== undefined) params.set("experience_min", String(filters.experience_min));
-  if (filters.max_experience !== undefined) params.set("max_experience", String(filters.max_experience));
-  if (filters.work_model) params.set("work_model", filters.work_model);
-  if (filters.job_type) params.set("job_type", filters.job_type);
-  if (filters.roles?.length) params.set("roles", filters.roles.join(","));
-  if (filters.posted_within_days !== undefined) params.set("posted_within_days", String(filters.posted_within_days));
-  if (filters.sources?.length) params.set("sources", filters.sources.join(","));
-  if (filters.match_mode) params.set("match_mode", filters.match_mode);
-
-  return call(`/api/jobs/eligible?${params}`, { token, signal });
+/** One job with its full text, also when it is already closed. */
+export function getJob(id: string): Promise<JobDetail> {
+  return publicGet(`/api/jobs/${id}`, 300);
 }
 
-// ── Browse (public) ──────────────────────────────────────────────────────────
-
-export interface Portal {
-  company: string;
-  careers_url: string;
-  live: boolean;
-  ats: string;
-  group: "india" | "global" | "aggregator";
+export function getSearchOptions(): Promise<SearchOptions> {
+  return publicGet("/api/jobs/options", 300);
 }
 
+/** Our sources, with the number of their open jobs. */
 export function getPortals(): Promise<Portal[]> {
-  return cachedGet("portals", 300_000, () => publicGet("/api/portals"));
+  return publicGet("/api/portals", 300);
 }
 
-export interface FilterOptions {
-  locations: string[];
-  countries: string[];
-  industries: string[];
-  titles: string[];
-  companies: string[];
-  sources: string[];
-  work_models: string[];
-  job_types: string[];
-  roles: string[];
-}
-
-export function getFilterOptions(): Promise<FilterOptions> {
-  // The catalogue changes only when ingestion runs, and both the match and
-  // browse filter UIs request it — cache it for several minutes and share it.
-  return cachedGet("filter-options", 300_000, () => publicGet("/api/jobs/options"));
-}
-
-export function searchJobs(filters: SearchV2Filters): Promise<SearchV2Response> {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) {
-    if (value !== undefined && value !== null && value !== "") {
-      params.set(key, Array.isArray(value) ? value.join(",") : String(value));
-    }
-  }
-  // Short TTL: results stay fresh but identical queries within a browsing
-  // session (esp. paging back/forth and re-entering the Browse tab) are instant.
-  return cachedGet(`search:${params}`, 60_000, () => publicGet(`/api/jobs/search?${params}`));
+/** The jobs that fit a résumé, best first. The query is that of `GET /api/jobs/eligible`. */
+export function getMatches(token: string, query: string): Promise<Matches> {
+  return call(`/api/jobs/eligible?${query}`, { token, patient: true });
 }
 
 // ── Alerts ───────────────────────────────────────────────────────────────────
 
-export function createSubscription(token: string, payload: SubscriptionCreate): Promise<Subscription> {
-  return call("/api/subscriptions", { method: "POST", token, json: payload });
+export type NewAlert = Pick<Alert, "filters" | "min_score" | "frequency"> & { resume_id: string };
+
+export function createAlert(token: string, alert: NewAlert): Promise<Alert> {
+  return call("/api/subscriptions", { method: "POST", token, json: alert });
 }
 
-export function listSubscriptions(token: string): Promise<Subscription[]> {
-  return call("/api/subscriptions", { token });
+export function listAlerts(token: string): Promise<Alert[]> {
+  return call("/api/subscriptions", { token, patient: true });
 }
 
-export function deleteSubscription(token: string, id: string): Promise<Subscription> {
+export function stopAlert(token: string, id: string): Promise<void> {
   return call(`/api/subscriptions/${id}`, { method: "DELETE", token });
+}
+
+// ── Links from our emails ────────────────────────────────────────────────────
+
+export function stopAlertFromEmail(secret: string): Promise<void> {
+  return call(`/api/subscriptions/stop?token=${encodeURIComponent(secret)}`, { method: "POST" });
+}
+
+export function confirmEmail(linkToken: string): Promise<void> {
+  return call("/api/auth/confirm-email", { method: "POST", json: { token: linkToken } });
+}
+
+/** Send that link again. */
+export function sendConfirmation(token: string): Promise<void> {
+  return call("/api/auth/confirm-email/send", { method: "POST", token });
 }

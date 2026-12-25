@@ -85,8 +85,8 @@ Keep that connection string for step 2.
 
 ## 6. Keeping the free instance warm (optional)
 
-Render free web services sleep after **15 min** idle. Cold starts are already
-handled in-app by `BackendWakingScreen`, so this step is purely a nicety.
+Render free web services sleep after **15 min** idle. The site shows a waking screen and
+goes on by itself, so this step is purely a nicety.
 
 **Do not use GitHub Actions for this.** `schedule:` is best-effort and gets
 dropped under load — a `*/10` cron on this repo was delivered ~7–8 times/day

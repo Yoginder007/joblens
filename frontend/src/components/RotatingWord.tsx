@@ -1,48 +1,34 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { EASE } from "@/lib/motion";
 
-interface RotatingWordProps {
-  words: string[];
-  /** ms between swaps */
-  interval?: number;
-  className?: string;
-}
-
-/**
- * Cycles through words with a vertical mask swap. All words are stacked in the
- * same grid cell, so the container width never changes — the centered headline
- * stays perfectly stable while the word animates.
- */
-export default function RotatingWord({ words, interval = 2600, className = "" }: RotatingWordProps) {
-  const [idx, setIdx] = useState(0);
+/** Shows one text after the other in the same place. Whoever prefers less movement, or
+ * listens to the page, gets only the first one. */
+export default function RotatingWord({ words, everyMs = 2_600 }: { words: string[]; everyMs?: number }) {
+  const [index, setIndex] = useState(0);
+  const still = useReducedMotion();
 
   useEffect(() => {
-    if (words.length < 2) return;
-    const t = setInterval(() => setIdx((i) => (i + 1) % words.length), interval);
-    return () => clearInterval(t);
-  }, [words.length, interval]);
+    if (still) return;
+    const timer = setInterval(() => setIndex((i) => (i + 1) % words.length), everyMs);
+    return () => clearInterval(timer);
+  }, [still, words.length, everyMs]);
 
   return (
-    <span className="relative inline-grid justify-items-center overflow-hidden align-bottom">
-      {words.map((w, i) => (
-        <motion.span
-          key={w}
-          aria-hidden={i !== idx}
-          initial={false}
-          animate={
-            i === idx
-              ? { y: "0%", opacity: 1, filter: "blur(0px)" }
-              : { y: i === (idx + words.length - 1) % words.length ? "-105%" : "105%", opacity: 0, filter: "blur(6px)" }
-          }
-          transition={{ duration: 0.55, ease: EASE }}
-          className={`col-start-1 row-start-1 whitespace-nowrap ${className}`}
-        >
-          {w}
-        </motion.span>
-      ))}
-    </span>
+    <>
+      <span className="sr-only">{words[0]}</span>
+      {/* All of them lie in one cell, so the headline keeps its width. */}
+      <span aria-hidden className="inline-grid justify-items-start overflow-hidden align-bottom">
+        {words.map((word, i) => (
+          <motion.span key={word} initial={false} transition={{ duration: 0.55, ease: EASE }}
+            animate={i === index ? { y: "0%", opacity: 1 } : { y: i < index ? "-105%" : "105%", opacity: 0 }}
+            className="col-start-1 row-start-1 whitespace-nowrap">
+            {word}
+          </motion.span>
+        ))}
+      </span>
+    </>
   );
 }

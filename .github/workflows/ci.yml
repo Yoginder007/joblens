@@ -48,7 +48,7 @@ jobs:
           pipx run pip-audit --path "$packages" || echo "::warning::pip-audit found something, see this step"
 
   frontend:
-    name: Frontend lint and build
+    name: Frontend lint, tests and build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -63,6 +63,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm test
       - run: npm run build
       - name: Known security problems in the packages (only a warning)
         run: npm audit --omit=dev || echo "::warning::npm audit found something, see this step"

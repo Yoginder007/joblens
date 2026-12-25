@@ -2,6 +2,7 @@
 
 import { useState, type DragEvent } from "react";
 import type { Resume } from "@/lib/api";
+import Icon from "./Icon";
 
 const MAX_MB = 10; // as MAX_FILE_SIZE_MB on the server
 
@@ -69,14 +70,10 @@ export default function ResumeUploader({ file, saved, onChange }: ResumeUploader
             event.target.value = ""; // choosing the same file again must count too
           }} />
         <span className="flex flex-col items-center gap-3">
-          <span className={`w-16 h-16 rounded-xl flex items-center justify-center transition-colors duration-300 ${
+          <span className={`flex size-16 items-center justify-center rounded-xl transition-colors duration-300 ${
             name ? "bg-foreground text-background" : dragging ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
           }`}>
-            <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={name ? 2 : 1.5} aria-hidden>
-              <path strokeLinecap="round" strokeLinejoin="round" d={name
-                ? "M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                : "M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"} />
-            </svg>
+            <Icon name={name ? "done" : "upload"} className="size-8" />
           </span>
           {name ? (
             <span>

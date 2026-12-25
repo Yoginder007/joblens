@@ -1,145 +1,89 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import {
-  createSubscription,
-  listSubscriptions,
-  deleteSubscription,
-  type SearchFilters,
-  type Subscription,
-} from "@/lib/api";
-import { useSession } from "@/lib/session";
-import { EASE } from "@/lib/motion";
+import { useState, type FormEvent } from "react";
+import { useAddress } from "@/lib/address";
+import { createAlert, type Alert } from "@/lib/api";
+import { pillsOf } from "@/lib/filters";
+import type { Session } from "@/lib/session";
+import AlertList, { useAlerts } from "./AlertList";
+import Icon from "./Icon";
+import { Button } from "./ui/button";
 
-interface JobAlertsProps {
-  resumeId: string;
-  filters: SearchFilters;
-}
+// Scores of 65 and more are good matches.
+const MIN_SCORES = [
+  { value: 0, label: "Every match" },
+  { value: 50, label: "50% and better" },
+  { value: 65, label: "65% and better" },
+  { value: 80, label: "80% and better" },
+];
 
-type Frequency = "instant" | "daily" | "weekly";
-
-export default function JobAlerts({ resumeId, filters }: JobAlertsProps) {
-  const [alerts, setAlerts] = useState<Subscription[]>([]);
-  const [frequency, setFrequency] = useState<Frequency>("daily");
+/** Get new jobs like these by email. */
+export default function JobAlerts({ login, resumeId }: { login: Session; resumeId: string }) {
+  const { filters } = useAddress();
+  const alerts = useAlerts(login.token);
   const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState<Alert | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const token = useSession()?.token;
-
-  const refresh = useCallback(async () => {
-    if (!token) return;
-    try {
-      setAlerts(await listSubscriptions(token));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load alerts");
-    }
-  }, [token]);
-
-  useEffect(() => {
-    // Load existing alerts from the backend on mount (external system sync).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    refresh();
-  }, [refresh]);
-
-  const handleCreate = async () => {
-    if (!token) {
-      setError("Session expired — run a new search to re-authenticate.");
-      return;
-    }
+  const create = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
     setBusy(true);
     setError(null);
+    setCreated(null);
     try {
-      await createSubscription(token, {
+      setCreated(await createAlert(login.token, {
         resume_id: resumeId,
-        frequency,
-        channel: "email",
-        filters: {
-          location: filters.location,
-          title_keyword: filters.title_keyword,
-          sources: filters.sources,
-        },
-      });
-      await refresh();
+        filters,
+        frequency: form.get("frequency") as Alert["frequency"],
+        min_score: Number(form.get("min_score")),
+      }));
+      alerts.retry();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to create alert");
-    } finally {
-      setBusy(false);
+      setError(e instanceof Error ? e.message : "Something went wrong");
     }
+    setBusy(false);
   };
-
-  const handleDelete = async (id: string) => {
-    if (!token) return;
-    try {
-      await deleteSubscription(token, id);
-      setAlerts((prev) => prev.filter((a) => a.id !== id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to delete alert");
-    }
-  };
-
-  const activeAlerts = alerts.filter((a) => a.is_active);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, ease: EASE }}
-      className="rounded-2xl glass p-5 mb-8 relative overflow-hidden"
-    >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 relative">
+    <section aria-labelledby="alerts-title" className="panel mb-8 p-5">
+      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center flex-shrink-0">
-            <svg className="w-5 h-5 text-primary-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-            </svg>
-          </div>
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+            <Icon name="bell" className="size-5" />
+          </span>
           <div>
-            <h3 className="text-sm font-semibold text-fg">Get Job Alerts</h3>
-            <p className="text-xs text-fg/40 mt-0.5 max-w-md">
-              We&apos;ll keep matching new postings to this résumé and email you the fresh ones.
+            <h2 id="alerts-title" className="text-sm font-semibold text-foreground">Get new matches by email</h2>
+            <p className="mt-0.5 max-w-md text-xs text-muted-foreground">
+              We compare new jobs with this résumé and {pillsOf(filters).length ? "the filters above" : "write to you when one fits"}.
             </p>
           </div>
         </div>
-
-        <div className="flex items-center gap-2 flex-shrink-0">
-          <select value={frequency} onChange={(e) => setFrequency(e.target.value as Frequency)} disabled={busy}
-            className="select-glass !w-auto !py-2 !text-xs">
-            <option value="instant">Instant</option>
+        <form onSubmit={create} className="flex flex-wrap items-center gap-2">
+          <select name="frequency" aria-label="How often" disabled={busy} className="field h-9">
             <option value="daily">Daily</option>
             <option value="weekly">Weekly</option>
           </select>
-          <motion.button whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} onClick={handleCreate} disabled={busy}
-            className="px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-bold transition-all
-                       disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90">
-            {busy ? "Creating…" : "Create Alert"}
-          </motion.button>
-        </div>
+          <select name="min_score" aria-label="How well a job has to fit" disabled={busy} defaultValue={65} className="field h-9">
+            {MIN_SCORES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <Button type="submit" size="lg" disabled={busy} className="font-semibold">{busy ? "Creating…" : "Create alert"}</Button>
+        </form>
       </div>
 
-      {error && <p className="text-xs text-destructive mt-3 relative">{error}</p>}
-
-      {activeAlerts.length > 0 && (
-        <div className="mt-4 pt-4 border-t border-fg/[0.08] space-y-2 relative">
-          <p className="text-[10px] font-semibold text-fg/40 uppercase tracking-[0.18em]">Active Alerts</p>
-          <AnimatePresence initial={false}>
-            {activeAlerts.map((a) => (
-              <motion.div key={a.id}
-                initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
-                className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-fg/[0.03] border border-fg/[0.08]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-secondary text-secondary-foreground">{a.frequency}</span>
-                  <span className="text-xs text-fg/50 truncate">
-                    {a.destination || "email"}{a.filters?.location ? ` · ${String(a.filters.location)}` : ""}
-                  </span>
-                </div>
-                <button onClick={() => handleDelete(a.id)} className="text-[11px] text-fg/40 hover:text-destructive transition-colors flex-shrink-0">Remove</button>
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
+      <div role="status">
+        {created && (
+          <p className="mt-4 flex items-start gap-2 text-sm text-foreground">
+            <Icon name="done" className="mt-0.5 size-4" />
+            {created.confirmed ? "Alert created. The first email comes when a new job fits."
+              : `Almost done: we've sent a link to ${created.destination}. Please click it, so we know the address is yours.`}
+          </p>
+        )}
+      </div>
+      {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
+      {!!alerts.data?.length && (
+        <div className="mt-4 border-t border-border pt-4"><AlertList login={login} alerts={alerts} /></div>
       )}
-    </motion.div>
+    </section>
   );
 }

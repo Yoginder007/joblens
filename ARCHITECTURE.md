@@ -183,14 +183,30 @@ world; only those in India are kept.
   refuses anything that isn't a public address, and connects to exactly the address it
   checked.
 
-## 7. Schema ownership & migrations
+## 7. The website
+
+Three prepared (static) pages: `/` lists all open jobs, `/match` leads from a résumé to its
+matches, and `/email` is where the links in our emails end. All data comes from the API.
+
+- **The web address holds what the visitor has chosen** (`lib/filters.ts`, `lib/address.ts`):
+  filters, sorting, page and the open job. Reload, links and the Back button work without
+  any extra code, and both lists read their filters from the same place.
+- **One hook asks** (`lib/useAnswer.ts`). An answer that arrives after the question has
+  changed is ignored, so a slow old search can't replace a newer one. Public answers are
+  kept for a minute or more, and the next page is loaded ahead.
+- **The match flow lives above the pages** (`lib/useMatchFlow.ts`), so a visit to "Browse"
+  loses nothing. A résumé that has been read before shows its matches at once.
+- **The free server sleeps.** `lib/server.ts` asks until it answers. Reading calls that failed
+  meanwhile wait for that and are then repeated; what somebody has typed stays.
+
+## 8. Schema ownership & migrations
 
 Alembic **owns** the Postgres schema (`backend/alembic/`). The first migration
 also runs `CREATE EXTENSION IF NOT EXISTS vector`. A migration runs while the previous
 version still serves visitors, so it only adds or loosens things. Local SQLite dev
 bootstraps tables directly on startup — migrations are a Postgres concern only.
 
-## 8. Notable trade-offs
+## 9. Notable trade-offs
 
 | Decision | Why | Trade-off |
 |----------|-----|-----------|
@@ -200,7 +216,7 @@ bootstraps tables directly on startup — migrations are a Postgres concern only
 | Dialect-aware types vs. two model sets | one source of truth for models | a thin custom `TypeDecorator` layer to maintain |
 | Login tokens in `localStorage`, one row per login | works across the two domains (Vercel, Render) without cookies; logins end after 30 days or on log-out | a script injected into the site could read the token, so the site sets a content policy |
 
-## 9. Testing
+## 10. Testing
 
 - **Backend:** `pytest` over the pure parts (score, skills, places, texts) and, over
   HTTP, accounts, uploads, search, matches, the refresh and alerts. Outside services are
@@ -208,6 +224,7 @@ bootstraps tables directly on startup — migrations are a Postgres concern only
   model is needed. The tests run on
   SQLite, or on Postgres when `TEST_DATABASE_URL` is set; there they also run every
   migration on data as older versions left it.
-- **Frontend:** `npm run lint` + `npm run build` (type-checks the whole tree).
+- **Frontend:** `npm run lint`, `npm test` (filters, web address and small texts) and
+  `npm run build` (type-checks the whole tree).
 - **CI:** GitHub Actions runs the backend tests on both databases, and the
   frontend checks.

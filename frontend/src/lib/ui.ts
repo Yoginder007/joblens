@@ -1,63 +1,61 @@
-/* Small presentational helpers shared by job cards and detail panes. */
+/* Small texts shared by lists, cards and details. */
+import type { JobSummary } from "./api";
 
-/** One or two letters for an avatar: "Goldman Sachs" → "GS". */
+/** One or two letters for a picture that isn't there: "Goldman Sachs" → "GS". */
 export function initials(name: string): string {
-  const words = (name || "?").trim().split(/\s+/).filter(Boolean);
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  return (words[0] || "?").slice(0, 2).toUpperCase();
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? "?").slice(0, 2);
+  return letters.toUpperCase();
 }
 
-// Company names whose brand domain isn't a clean slug of the name.
-const DOMAIN_OVERRIDES: Record<string, string> = {
-  "cred": "cred.club",
-  "d.e. shaw & co.": "deshaw.com",
-  "d.e. shaw": "deshaw.com",
-  "goldman sachs": "goldmansachs.com",
+/* The companies whose job boards we read. All others show their initials: an address
+ * made up from the name often brings somebody else's logo. */
+const WEBSITES: Record<string, string> = {
+  Airbnb: "airbnb.com", Amazon: "amazon.com", Cloudflare: "cloudflare.com", Coinbase: "coinbase.com", CRED: "cred.club",
+  Databricks: "databricks.com", Datadog: "datadoghq.com", Elastic: "elastic.co", "Fi (epiFi)": "fi.money",
+  GitLab: "gitlab.com", Groww: "groww.in", HackerRank: "hackerrank.com", "Hevo Data": "hevodata.com",
+  InMobi: "inmobi.com", Meesho: "meesho.com", MongoDB: "mongodb.com", Okta: "okta.com", Paytm: "paytm.com",
+  Razorpay: "razorpay.com", Stripe: "stripe.com", Twilio: "twilio.com",
 };
 
-/** Best-effort brand domain for a company name → used to fetch a real favicon
- *  (with a gradient-initials fallback when none resolves). */
-export function companyDomain(name: string): string | null {
-  const key = (name || "").trim().toLowerCase();
-  if (!key) return null;
-  if (DOMAIN_OVERRIDES[key]) return DOMAIN_OVERRIDES[key];
-  // Strip legal suffixes + punctuation, collapse spaces → "<slug>.com".
-  const slug = key
-    .replace(/\b(inc|llc|ltd|corp|co|company|technologies|labs)\b/g, "")
-    .replace(/[^a-z0-9]/g, "");
-  return slug ? `${slug}.com` : null;
+export function companyLogo(name: string): string | null {
+  const website = WEBSITES[name];
+  return website ? `https://www.google.com/s2/favicons?domain=${website}&sz=64` : null;
 }
 
-/** Real-favicon URL for a domain (Google's service — free, no key, reliable). */
-export function faviconUrl(domain: string, size = 64): string {
-  return `https://www.google.com/s2/favicons?domain=${domain}&sz=${size}`;
+/** The real posting date, or when we first listed the job. */
+export function dateLabel(job: Pick<JobSummary, "posted_date" | "scraped_at">): string {
+  return job.posted_date ? `Posted ${daysAgo(job.posted_date)}` : `Added ${daysAgo(job.scraped_at)}`;
 }
 
-/** Card date: the real posting date, or when we first listed the job. */
-export function jobDateLabel(job: { posted_date: string | null; scraped_at: string | null }): string | null {
-  const posted = daysAgo(job.posted_date);
-  if (posted) return `Posted ${posted}`;
-  const added = daysAgo(job.scraped_at);
-  return added ? `Added ${added}` : null;
+export function yearsLabel(years: number): string {
+  return years === 0 ? "Freshers welcome" : `${years}+ years`;
 }
 
-/** "Updated today", or a stale flag once the daily refresh has missed two days. */
-export function refreshLabel(iso: string | null): { text: string; stale: boolean } | null {
-  const ago = daysAgo(iso);
-  if (!iso || !ago) return null;
-  const stale = Date.now() - new Date(iso).getTime() > 2 * 86_400_000;
-  return { text: stale ? `Last updated ${ago} — some jobs may be closed` : `Updated ${ago}`, stale };
+/** "₹12,00,000 – ₹18,00,000". Sources don't tell whether that is for a year or a month. */
+export function payLabel(job: Pick<JobSummary, "salary_min" | "salary_max" | "salary_currency">): string | null {
+  const { salary_currency: currency, salary_min: min, salary_max: max } = job;
+  if (!currency || !(min || max)) return null;
+  const format = (amount: string) =>
+    new Intl.NumberFormat("en-IN", { style: "currency", currency, maximumFractionDigits: 0 }).format(Number(amount));
+  if (!max) return `From ${format(min!)}`;
+  if (!min) return `Up to ${format(max)}`;
+  return Number(min) === Number(max) ? format(min) : `${format(min)} – ${format(max)}`;
 }
 
-/** Human freshness label from an ISO date ("today", "3d ago", "2mo ago"). */
-export function daysAgo(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return null;
-  const days = Math.floor((Date.now() - then) / 86_400_000);
+/** "Updated today", or a warning once the daily refresh has missed two days. */
+export function refreshLabel(at: string): { text: string; stale: boolean } {
+  const stale = Date.now() - new Date(at).getTime() > 2 * DAY_MS;
+  return { stale, text: stale ? `Last updated ${daysAgo(at)}, some jobs may be closed` : `Updated ${daysAgo(at)}` };
+}
+
+const DAY_MS = 86_400_000;
+
+export function daysAgo(at: string): string {
+  const days = Math.floor((Date.now() - new Date(at).getTime()) / DAY_MS);
   if (days <= 0) return "today";
-  if (days === 1) return "1d ago";
-  if (days < 30) return `${days}d ago`;
+  if (days === 1) return "yesterday";
+  if (days < 30) return `${days} days ago`;
   const months = Math.floor(days / 30);
-  return `${months}mo ago`;
+  return months === 1 ? "a month ago" : `${months} months ago`;
 }

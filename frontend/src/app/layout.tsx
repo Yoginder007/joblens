@@ -1,27 +1,31 @@
 import type { Metadata } from "next";
 import { Geist } from "next/font/google";
-import "./globals.css";
+import SiteShell from "@/components/SiteShell";
 import { ThemeProvider } from "@/components/ThemeProvider";
-import { cn } from "@/lib/utils";
+import "./globals.css";
 
-const geist = Geist({subsets:['latin'],variable:'--font-sans'});
+const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
+
+const title = "JobLens — See the jobs that match you";
+const description =
+  "Browse open engineering jobs in India from many career portals, or upload your résumé and see which ones fit your skills and experience.";
 
 export const metadata: Metadata = {
-  title: "JobLens — See the jobs that match you",
-  description:
-    "Upload your résumé and JobLens surfaces the roles that fit — matched by experience, skills and semantic relevance across multiple career portals.",
+  metadataBase: new URL(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL ?? "joblens-match.vercel.app"}`),
+  title: { default: title, template: "%s · JobLens" },
+  description,
+  alternates: { canonical: "./" }, // the page without its filters
+  openGraph: { title, description, siteName: "JobLens", type: "website", locale: "en_IN", url: "./" },
+  twitter: { card: "summary_large_image" },
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning className={cn("font-sans", geist.variable)}>
-      <body className={`${geist.variable} font-sans antialiased transition-colors duration-300`}>
+    // The theme is set by a script before React starts, so the class may differ.
+    <html lang="en" suppressHydrationWarning className={geist.variable}>
+      <body className="min-h-screen font-sans antialiased">
         <ThemeProvider>
-          {children}
+          <SiteShell>{children}</SiteShell>
         </ThemeProvider>
       </body>
     </html>

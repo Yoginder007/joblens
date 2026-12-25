@@ -14,8 +14,6 @@ export interface Session {
   candidateId: string;
   email: string;
   fullName: string;
-  /** The résumé read last, to go on with it later. */
-  resumeId?: string;
   /** False for a guest visit. */
   account: boolean;
 }
@@ -40,7 +38,9 @@ export function getSession(): Session | null {
 
 function parse(text: string): Session | null {
   try {
-    return JSON.parse(text);
+    const found = JSON.parse(text);
+    // Logins saved before July 2026 don't say whether they belong to an account.
+    return found?.token ? { ...found, account: found.account === true } : null;
   } catch {
     return null;
   }
@@ -73,14 +73,12 @@ export function useSession(): Session | null {
 
 /** Keep a login the server has just given out. */
 export function saveLogin(login: NewLogin, account: boolean): Session {
-  const before = getSession();
   const next: Session = {
     token: login.access_token,
     candidateId: login.id,
     email: login.email,
     fullName: login.full_name,
     account,
-    resumeId: before?.candidateId === login.id ? before.resumeId : undefined,
   };
   setSession(next);
   return next;

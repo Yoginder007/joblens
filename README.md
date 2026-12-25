@@ -51,10 +51,10 @@
 - **Real jobs from live sources.** The boards of Indian and global companies (Greenhouse,
   Lever, Amazon), the Adzuna search, and LinkedIn and Indeed through Apify (paid, at most
   once a week). Every job keeps the link to its original posting.
-- **Adaptive, Amazon-style filters.** Role-taxonomy chips and facets with
-  **live result counts**, removable active-filter pills, one-tap experience
-  presets, and a live "N jobs match" preview in the match wizard — options
-  with zero results hide themselves.
+- **Filters with numbers.** Role, years of experience, work model, job type, date, company
+  and career portal, each choice with its number of open jobs. "Browse" and "Match" share
+  them. They stand in the web address, so a link shows the same list, a reload keeps it,
+  and the Back button undoes the last step.
 - **Job alerts.** Save a search with your résumé and get only the *new* matches,
   daily or weekly, by email (confirmed address, one-click stop) or as a signed
   webhook call. Nothing is sent twice, and nothing counts as sent until it was.
@@ -89,9 +89,9 @@ backend/app/
 backend/alembic/   migrations own the Postgres schema
 scripts/           maintenance.py (what GitHub Actions runs each day) · seed_local.py
 frontend/src/
-  app/         pages, theme, icon
-  components/  filters (facets + pills) · job cards · wizard · waking screen · drawer
-  lib/         api client (cold-start-aware) · session · backend-status hook · motion
+  app/         pages: / (browse) · /match · /email (links in our emails) · theme
+  components/  filters · job list and details · résumé form · matches · alerts · account
+  lib/         API client · filters and web address · login · match flow · is the server awake?
 ```
 
 ## What this project demonstrates
@@ -108,11 +108,10 @@ frontend/src/
   read in a separate process with hard limits, SSRF-guarded webhook destinations,
   an async SSE status stream, a refresh that recovers by itself, and a memory-aware deploy
   (API-based embeddings instead of a local model) for free-tier hosting.
-- **Frontend craft:** a cohesive monochrome dark/light design system (shadcn-ui
-  tokens + CSS variables, light by default), real-favicon company avatars,
-  accessible custom comboboxes, live résumé-status streaming (SSE), a
-  cold-start waking screen with self-retrying fetches, and purposeful,
-  restrained motion.
+- **Frontend craft:** one set of colour names for the light and the dark theme, texts with
+  enough contrast in both, everything usable with the keyboard and on a small phone,
+  live résumé status (SSE), a waking screen for the sleeping free server after which the
+  page goes on by itself, and restrained motion that respects `prefers-reduced-motion`.
 
 ## Run locally (no Docker required)
 
@@ -136,7 +135,7 @@ end-to-end via `docker compose up`.
 
 ```bash
 cd backend && pytest
-cd frontend && npm run lint && npm run build
+cd frontend && npm run lint && npm test && npm run build
 ```
 
 ## Deployment (free tier)

@@ -1,60 +1,33 @@
 "use client";
 
 import { AnimatePresence, motion } from "framer-motion";
+import { changeFilters, clearFilters } from "@/lib/address";
+import { pillsOf, type JobFilters } from "@/lib/filters";
+import Icon from "./Icon";
 
-export interface Pill {
-  key: string;
-  label: string;
-}
-
-/**
- * Amazon-style active-filter pills: every applied filter is visible as a
- * removable chip, plus a "Clear all". Shared by the match wizard and the
- * browse panel so filter state always has one visual language.
- */
-export default function FilterPills({
-  pills,
-  onRemove,
-  onClear,
-}: {
-  pills: Pill[];
-  onRemove: (key: string) => void;
-  onClear: () => void;
-}) {
-  if (pills.length === 0) return null;
+/** Every filter that is set, each with a button that takes it away. */
+export default function FilterPills({ filters }: { filters: JobFilters }) {
+  const pills = pillsOf(filters);
+  if (!pills.length) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <AnimatePresence initial={false}>
-        {pills.map((p) => (
-          <motion.span
-            key={p.key}
-            layout
-            initial={{ opacity: 0, scale: 0.85 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.85 }}
+        {pills.map((pill) => (
+          <motion.span key={pill.key} layout
+            initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }}
             transition={{ duration: 0.15 }}
-            className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-full bg-secondary text-secondary-foreground text-xs font-medium max-w-full"
-          >
-            <span className="truncate">{p.label}</span>
-            <button
-              type="button"
-              onClick={() => onRemove(p.key)}
-              aria-label={`Remove filter: ${p.label}`}
-              className="w-4 h-4 rounded-full flex items-center justify-center shrink-0 hover:bg-foreground/10 transition-colors"
-            >
-              <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
+            className="inline-flex max-w-full items-center rounded-full bg-secondary pl-3 text-xs font-medium text-secondary-foreground">
+            <span className="truncate">{pill.label}</span>
+            <button type="button" onClick={() => changeFilters(pill.without)} aria-label={`Remove filter: ${pill.label}`}
+              className="flex size-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/10">
+              <Icon name="close" className="size-3" />
             </button>
           </motion.span>
         ))}
       </AnimatePresence>
-      <button
-        type="button"
-        onClick={onClear}
-        className="text-[11px] text-muted-foreground hover:text-foreground transition-colors ml-1 underline-offset-2 hover:underline"
-      >
+      <button type="button" onClick={clearFilters}
+        className="px-2 py-1.5 text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline">
         Clear all
       </button>
     </div>

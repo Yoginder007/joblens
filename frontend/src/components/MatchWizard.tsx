@@ -1,270 +1,186 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import ResumeUploader from "./ResumeUploader";
-import FilterPanel from "./FilterPanel";
-import { Button } from "@/components/ui/button";
+import { useRef, type ReactNode } from "react";
+import { useAddress } from "@/lib/address";
+import { pillsOf } from "@/lib/filters";
 import { initials } from "@/lib/ui";
-import type { SearchFilters } from "@/lib/api";
 import type { MatchFlow } from "@/lib/useMatchFlow";
-import { EASE } from "@/lib/motion";
-
-const LABEL = "block text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-2";
-
-interface MatchWizardProps {
-  flow: MatchFlow;
-  /** A returning guest says "that's not me". */
-  onForget: () => void;
-}
+import { LABEL } from "./Choices";
+import FilterPills from "./FilterPills";
+import { MoreFilters, SearchFields, useNumbers } from "./Filters";
+import Icon from "./Icon";
+import ModeChoice from "./ModeChoice";
+import ResumeUploader from "./ResumeUploader";
+import { Button } from "./ui/button";
 
 const STEPS = [
-  { label: "Profile", hint: "You + your résumé" },
-  { label: "Preferences", hint: "Filters & match mode" },
-  { label: "Launch", hint: "Review & go" },
+  { label: "Profile", hint: "You and your résumé" },
+  { label: "Preferences", hint: "What you're looking for" },
+  { label: "Review", hint: "One last look" },
 ];
 
-/**
- * Three-step match flow. All steps stay mounted (visibility toggled) so
- * FilterPanel state survives back/forward navigation; only the active step is
- * displayed and animated in.
- */
-export default function MatchWizard({ flow, onForget }: MatchWizardProps) {
-  const { account, email, fullName, file, savedResume, setFilters } = flow;
-  // FilterPanel is the heavy subtree (portal grid + dropdowns + data fetches).
-  // Mounting it lazily keeps the tab-switch render cheap; once mounted it
-  // stays mounted so selections survive back/forward navigation.
-  const [prefsMounted, setPrefsMounted] = useState(flow.step >= 1);
-  const goStep = (i: number) => {
-    if (i >= 1) setPrefsMounted(true);
-    flow.setStep(i);
-  };
-  // Mirror of the latest filters, for the step-3 summary chips.
-  const [summary, setSummary] = useState<SearchFilters>({});
-
-  const handleFilters = useCallback((f: SearchFilters) => {
-    setSummary(f);
-    setFilters(f);
-  }, [setFilters]);
-
-  const resumeName = file?.name ?? savedResume?.file_name;
+/** The form of the match page, in three steps. */
+export default function MatchWizard({ match }: { match: MatchFlow }) {
+  const { account, email, fullName, file, resume } = match;
+  const box = useRef<HTMLDivElement>(null);
+  const resumeName = file?.name ?? resume?.file_name;
   const missing = !account && !fullName.trim() ? "Add your name to continue."
     : !account && !/^\S+@\S+\.\S+$/.test(email.trim()) ? "Add a valid email address to continue."
     : !resumeName ? "Upload your résumé (PDF) to continue."
     : null;
-  const profileOk = !missing;
-  const step = profileOk ? flow.step : 0;
+  const step = missing ? 0 : match.step;
 
-  const summaryChips: string[] = [
-    summary.match_mode === "direct" ? "Direct Filter" : "Smart Match",
-    ...(summary.roles ?? []),
-    ...(summary.location ? [summary.location] : []),
-    ...(summary.title_keyword ? [summary.title_keyword] : []),
-    ...(summary.experience_min !== undefined || summary.max_experience !== undefined
-      ? [`${summary.experience_min ?? 0}–${summary.max_experience ?? "any"} yrs`]
-      : []),
-    ...(summary.work_model ? [summary.work_model] : []),
-    ...(summary.job_type ? [summary.job_type] : []),
-    ...(summary.posted_within_days ? [`last ${summary.posted_within_days}d`] : []),
-    ...(summary.sources?.length ? [`${summary.sources.length} portals`] : []),
-  ];
+  const go = (to: number) => {
+    match.setStep(to);
+    // The pressed button is gone with its step: go on with the new one.
+    requestAnimationFrame(() => {
+      box.current?.focus({ preventScroll: true });
+      box.current?.scrollIntoView({ block: "nearest" });
+    });
+  };
 
   return (
-    <div className="bg-card border border-border shadow-sm rounded-xl p-8">
-      {/* ── Progress rail ── */}
-      <div className="flex items-center mb-8">
-        {STEPS.map((s, i) => {
-          const done = i < step;
-          const current = i === step;
-          const reachable = i <= step || (i === step + 1 && profileOk);
-          return (
-            <div key={s.label} className={`flex items-center ${i > 0 ? "flex-1" : ""}`}>
-              {i > 0 && (
-                <div className="flex-1 h-px mx-3 bg-muted relative overflow-hidden rounded-full">
-                  <motion.div
-                    className="absolute inset-y-0 left-0 bg-primary"
-                    initial={false}
-                    animate={{ width: done || current ? "100%" : "0%" }}
-                    transition={{ duration: 0.45, ease: EASE }}
-                  />
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => reachable && goStep(i)}
-                disabled={!reachable}
-                className={`flex items-center gap-2.5 group ${reachable ? "cursor-pointer" : "cursor-not-allowed"}`}
-              >
-                <span className={`relative w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold transition-all duration-300 ${
-                  current
-                    ? "bg-primary text-primary-foreground shadow-sm"
-                    : done
-                      ? "bg-foreground text-background border border-foreground"
-                      : "bg-muted text-muted-foreground border border-border"
-                }`}>
-                  {/* Crossfade (no mode="wait") so the badge never shows an
-                      empty frame mid-swap; absolute stacking keeps it stable. */}
-                  <AnimatePresence initial={false}>
-                    {done ? (
-                      <motion.svg key="check" initial={{ scale: 0, rotate: -40 }} animate={{ scale: 1, rotate: 0 }} exit={{ scale: 0 }}
-                        transition={{ type: "spring", stiffness: 500, damping: 26 }}
-                        className="absolute w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </motion.svg>
-                    ) : (
-                      <motion.span key="num" className="absolute inset-0 flex items-center justify-center"
-                        initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }}>
-                        {i + 1}
-                      </motion.span>
-                    )}
-                  </AnimatePresence>
-                </span>
-                <span className="hidden sm:block text-left">
-                  <span className={`block text-xs font-bold ${current ? "text-foreground" : "text-muted-foreground"}`}>{s.label}</span>
-                  <span className="block text-[10px] text-muted-foreground">{s.hint}</span>
-                </span>
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* ── Step 1: Profile ── */}
-      <WizardStep active={step === 0}>
-        {account ? (
-          <div className="flex items-center gap-3 mb-6 px-4 py-3 rounded-xl bg-muted/50 border border-border">
-            <div className="w-9 h-9 rounded-lg bg-foreground flex items-center justify-center text-[11px] font-bold text-background shrink-0">
-              {initials(account.fullName || account.email)}
-            </div>
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-foreground truncate">{account.fullName || "Signed in"}</p>
-              <p className="text-xs text-muted-foreground truncate">{account.email}</p>
-            </div>
-            <span className="ml-auto text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md bg-secondary text-secondary-foreground">
-              Signed in
-            </span>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
-            <label>
-              <span className={LABEL}>Full name</span>
-              <input type="text" value={fullName} onChange={(e) => flow.setFullName(e.target.value)}
-                name="name" autoComplete="name" maxLength={255} placeholder="Your full name" className="input-glass" />
-            </label>
-            <label>
-              <span className={LABEL}>Email</span>
-              <input type="email" value={email} onChange={(e) => flow.setEmail(e.target.value)}
-                name="email" autoComplete="email" maxLength={255} placeholder="you@example.com" className="input-glass" />
-            </label>
-            {flow.knownGuest && (
-              <p className="sm:col-span-2 text-xs text-muted-foreground">
-                Remembered from your last visit.{" "}
-                <button type="button" onClick={onForget} className="py-1 font-semibold text-foreground hover:underline">
-                  Not you? Start fresh
-                </button>
-              </p>
-            )}
-          </div>
+    <div className="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-8">
+      {resume?.status === "ready" && (
+        <Button variant="link" className="-mt-2 mb-4 px-0" onClick={match.showMatches}>
+          <Icon name="left" /> Back to my matches
+        </Button>
+      )}
+      <Rail current={step} last={missing ? 0 : 2} onGo={go} />
+      <div key={step} ref={box} tabIndex={-1} aria-label={`Step ${step + 1} of 3: ${STEPS[step].label}`} role="group"
+        className="scroll-mt-40 outline-none motion-safe:animate-enter">
+        {step === 0 && (
+          <>
+            {account ? <SignedInAs name={account.fullName} email={account.email} /> : <GuestFields match={match} />}
+            <p className={`${LABEL} mb-2`}>Résumé</p>
+            <ResumeUploader file={file} saved={resume} onChange={match.setFile} />
+            <Buttons>
+              <p className="text-xs text-muted-foreground">{missing}</p>
+              <Button size="lg" disabled={!!missing} onClick={() => go(1)}>Set preferences <Icon name="right" /></Button>
+            </Buttons>
+          </>
         )}
-
-        <p className={LABEL}>Résumé</p>
-        <ResumeUploader file={file} saved={savedResume} onChange={flow.setFile} />
-
-        <div className="flex justify-end mt-8">
-          <Button disabled={!profileOk} onClick={() => goStep(1)}>
-            Set Preferences
-            <svg className="w-3.5 h-3.5 ml-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
-            </svg>
-          </Button>
-        </div>
-        {missing && <p className="text-right text-xs text-muted-foreground mt-2">{missing}</p>}
-      </WizardStep>
-
-      {/* ── Step 2: Preferences ── */}
-      <WizardStep active={step === 1}>
-        {prefsMounted && <FilterPanel onFiltersChange={handleFilters} />}
-        <div className="flex justify-between mt-8">
-          <Button variant="outline" onClick={() => goStep(0)}>
-            <svg className="w-3.5 h-3.5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M11 17l-5-5m0 0l5-5m-5 5h12" />
-            </svg>
-            Back
-          </Button>
-          <Button onClick={() => goStep(2)}>
-            Review &amp; Launch
-            <svg className="w-3.5 h-3.5 ml-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
-            </svg>
-          </Button>
-        </div>
-      </WizardStep>
-
-      {/* ── Step 3: Review & launch ── */}
-      <WizardStep active={step === 2}>
-        <div className="space-y-4 mb-8">
-          <SummaryRow label="Candidate">
-            <span className="text-sm text-foreground font-medium">
-              {account ? account.fullName || account.email : `${fullName} · ${email}`}
-            </span>
-          </SummaryRow>
-          <SummaryRow label="Résumé">
-            <span className="inline-flex items-center gap-2 text-sm text-foreground font-medium">
-              <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-              </svg>
-              {resumeName}
-            </span>
-          </SummaryRow>
-          <SummaryRow label="Search setup">
-            <div className="flex flex-wrap gap-1.5">
-              {summaryChips.map((c, i) => (
-                <span key={i} className="px-2.5 py-1 rounded-md text-xs font-medium bg-secondary text-secondary-foreground capitalize">
-                  {c}
-                </span>
-              ))}
-              {summaryChips.length <= 1 && (
-                <span className="text-xs text-muted-foreground italic self-center">No extra filters — searching everything.</span>
-              )}
-            </div>
-          </SummaryRow>
-        </div>
-
-        <div className="flex items-center justify-between gap-4">
-          <Button variant="outline" onClick={() => goStep(1)}>
-            <svg className="w-3.5 h-3.5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M11 17l-5-5m0 0l5-5m-5 5h12" />
-            </svg>
-            Back
-          </Button>
-          <Button onClick={flow.run} disabled={!profileOk} className="flex-1 font-semibold">
-            Find Matching Jobs
-          </Button>
-        </div>
-      </WizardStep>
+        {step === 1 && (
+          <>
+            <Preferences />
+            <Buttons>
+              <Button size="lg" variant="outline" onClick={() => go(0)}><Icon name="left" /> Back</Button>
+              <Button size="lg" onClick={() => go(2)}>Review <Icon name="right" /></Button>
+            </Buttons>
+          </>
+        )}
+        {step === 2 && (
+          <>
+            <dl className="space-y-4">
+              <Row label="Candidate">{account ? account.fullName || account.email : `${fullName} · ${email}`}</Row>
+              <Row label="Résumé">{resumeName}</Row>
+              <Row label="Filters"><ChosenFilters /></Row>
+            </dl>
+            <Buttons>
+              <Button size="lg" variant="outline" onClick={() => go(1)}><Icon name="left" /> Back</Button>
+              <Button size="lg" className="flex-1 font-semibold" onClick={match.run}>Find matching jobs</Button>
+            </Buttons>
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
-/* Steps stay mounted; the active one fades/slides in, inactive ones hide. */
-function WizardStep({ active, children }: { active: boolean; children: React.ReactNode }) {
+function Rail({ current, last, onGo }: { current: number; last: number; onGo: (step: number) => void }) {
   return (
-    <motion.div
-      initial={false}
-      animate={active ? { opacity: 1, x: 0, filter: "blur(0px)" } : { opacity: 0, x: 28, filter: "blur(4px)" }}
-      transition={{ duration: 0.4, ease: EASE }}
-      style={{ display: active ? "block" : "none" }}
-    >
-      {children}
-    </motion.div>
+    <ol className="mb-8 flex items-start justify-between gap-2">
+      {STEPS.map(({ label, hint }, i) => (
+        <li key={label} className="relative flex-1">
+          {i > 0 && (
+            <span aria-hidden className={`absolute right-1/2 top-4 -z-0 mr-6 h-px w-[calc(100%-3rem)] transition-colors ${
+              i <= current ? "bg-primary" : "bg-border"}`} />
+          )}
+          <button type="button" disabled={i > last} aria-current={i === current ? "step" : undefined} onClick={() => onGo(i)}
+            className="group relative mx-auto flex flex-col items-center gap-1.5 rounded-lg px-2 pb-1 text-center outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed">
+            <span className={`flex size-8 items-center justify-center rounded-lg border text-xs font-bold transition-colors ${
+              i <= current ? "border-primary bg-primary text-primary-foreground" : "border-border bg-muted text-muted-foreground"}`}>
+              {i < current ? <Icon name="check" bold /> : i + 1}
+            </span>
+            <span className={`text-xs font-bold ${i === current ? "text-foreground" : "text-muted-foreground"}`}>{label}</span>
+            <span className="hidden text-[11px] text-muted-foreground sm:block">{hint}</span>
+          </button>
+        </li>
+      ))}
+    </ol>
   );
 }
 
-function SummaryRow({ label, children }: { label: string; children: React.ReactNode }) {
+function SignedInAs({ name, email }: { name: string; email: string }) {
   return (
-    <div className="flex items-start gap-4 px-4 py-3 rounded-lg bg-muted/30 border border-border">
-      <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest w-24 shrink-0 mt-1">{label}</span>
-      <div className="flex-1 min-w-0">{children}</div>
+    <div className="mb-6 flex items-center gap-3 rounded-xl border border-border bg-muted/50 px-4 py-3">
+      <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground text-[11px] font-bold text-background">
+        {initials(name || email)}
+      </span>
+      <p className="min-w-0 text-xs text-muted-foreground">
+        <span className="block truncate text-sm font-semibold text-foreground">{name || "Signed in"}</span>
+        <span className="block truncate">{email}</span>
+      </p>
+      <span className="ml-auto rounded-md bg-secondary px-2 py-1 text-[11px] font-bold text-secondary-foreground">Signed in</span>
     </div>
   );
+}
+
+function GuestFields({ match }: { match: MatchFlow }) {
+  return (
+    <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <label>
+        <span className={`${LABEL} mb-2`}>Full name</span>
+        <input type="text" value={match.fullName} onChange={(event) => match.setFullName(event.target.value)}
+          name="name" autoComplete="name" maxLength={255} placeholder="Your full name" className="field h-10" />
+      </label>
+      <label>
+        <span className={`${LABEL} mb-2`}>Email</span>
+        <input type="email" value={match.email} onChange={(event) => match.setEmail(event.target.value)}
+          name="email" autoComplete="email" maxLength={255} placeholder="you@example.com" className="field h-10" />
+      </label>
+      {match.knownGuest && (
+        <p className="text-xs text-muted-foreground sm:col-span-2">
+          Remembered from your last visit.{" "}
+          <button type="button" onClick={match.forget} className="py-1 font-semibold text-foreground hover:underline">
+            Not you? Start fresh
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Preferences() {
+  const { data } = useNumbers(true);
+  return (
+    <div className="space-y-6">
+      <SearchFields />
+      <MoreFilters counts={data?.facets} />
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
+        <ModeChoice />
+        <p role="status" className="text-sm text-muted-foreground">
+          {data && <><b className="font-semibold text-foreground">{data.total}</b> open jobs to compare with</>}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ChosenFilters() {
+  const { filters } = useAddress();
+  return pillsOf(filters).length ? <FilterPills filters={filters} /> : "None, so we look at every open job.";
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
+      <dt className={`${LABEL} w-24 shrink-0`}>{label}</dt>
+      <dd className="min-w-0 flex-1 break-words text-sm font-medium text-foreground">{children}</dd>
+    </div>
+  );
+}
+
+function Buttons({ children }: { children: ReactNode }) {
+  return <div className="mt-8 flex items-center justify-between gap-4">{children}</div>;
 }

@@ -4,36 +4,23 @@ import { useEffect } from "react";
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
 import { EASE } from "@/lib/motion";
 
-interface AnimatedNumberProps {
-  value: number;
-  decimals?: number;
-  suffix?: string;
-  duration?: number;
-}
-
-export default function AnimatedNumber({
-  value,
-  decimals = 0,
-  suffix = "",
-  duration = 1.1,
-}: AnimatedNumberProps) {
-  const reduce = useReducedMotion();
-  const mv = useMotionValue(reduce ? value : 0);
-  const text = useTransform(mv, (v) => v.toFixed(decimals));
+/** A whole number that counts up to its value. */
+export default function AnimatedNumber({ value }: { value: number }) {
+  const still = useReducedMotion();
+  const shown = useMotionValue(still ? value : 0);
+  const text = useTransform(shown, (n) => n.toFixed(0));
 
   useEffect(() => {
-    if (reduce) {
-      mv.set(value);
-      return;
-    }
-    const controls = animate(mv, value, { duration, ease: EASE });
-    return () => controls.stop();
-  }, [value, duration, reduce, mv]);
+    if (still) return shown.set(value);
+    const counting = animate(shown, value, { duration: 1.1, ease: EASE });
+    return () => counting.stop();
+  }, [value, still, shown]);
 
   return (
     <span className="tabular-nums">
-      <motion.span>{text}</motion.span>
-      {suffix}
+      {/* A screen reader gets the number at once, and only once. */}
+      <span className="sr-only">{value}</span>
+      <motion.span aria-hidden>{text}</motion.span>
     </span>
   );
 }
