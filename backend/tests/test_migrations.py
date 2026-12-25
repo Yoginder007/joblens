@@ -163,8 +163,10 @@ def test_texts_of_old_resumes_go_and_nothing_else(engine, config):
             return db.execute(text(f"SELECT {what} FROM resumes r ORDER BY file_name")).scalars().all()
 
     everything_else = resumes("to_jsonb(r) - 'raw_text'")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0009")
     assert resumes("raw_text") == [None, "My address"]  # the limit is midnight in India
+    command.upgrade(config, "0010")
+    assert resumes("raw_text") == [None, None]
     assert resumes("to_jsonb(r) - 'raw_text'") == everything_else
 
 
