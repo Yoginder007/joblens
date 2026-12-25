@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { findMatches } from "./steps";
+import { findMatches, RESUME } from "./steps";
 
 const API = "http://localhost:8000";
 const CLOSED_JOB = "00000000-0000-0000-0000-000000000001"; // from backend/tests/site_api.py
@@ -14,6 +14,18 @@ async function linkFromMail(page: Page, address: string, kind: string): Promise<
     return link;
   }).toBeTruthy();
   return link!;
+}
+
+/** The next pages come without their scripts, as on a slow phone, until the answer is called. */
+async function holdScripts(page: Page): Promise<() => void> {
+  let arrive = () => {};
+  const arrived = new Promise<void>((done) => (arrive = done));
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await page.route(/\/_next\/static\/.*\.js/, async (route) => {
+    await arrived;
+    await route.continue();
+  });
+  return arrive;
 }
 
 const matches = (page: Page) => page.locator("main ol > li");
@@ -169,6 +181,48 @@ test("an account: sign up, alert, forgotten password, delete", async ({ page }) 
   await dialog(page).getByRole("button", { name: "Delete everything" }).click();
   await expect(dialog(page)).toContainText("We have deleted everything about you.");
   await expect(page.getByRole("button", { name: "Sign up", includeHidden: true })).toHaveCount(1);
+});
+
+test("nothing is lost that was typed before the scripts were there", async ({ page }) => {
+  let arrive = await holdScripts(page);
+  await page.goto("/match", { waitUntil: "commit" });
+  await page.getByLabel("Full name").fill("Asha Test");
+  await page.getByLabel("Email").fill("asha@example.com");
+  await page.getByLabel("Résumé (PDF)").setInputFiles(RESUME);
+  arrive();
+  await page.getByRole("button", { name: "Set preferences" }).click();
+  await page.getByRole("button", { name: "Review" }).last().click();
+  await expect(page.locator("dl")).toContainText("Asha Test · asha@example.com");
+  await expect(page.locator("dl")).toContainText(RESUME.name);
+
+  // A word in the search field, with Enter after the scripts are there …
+  const keyword = page.getByRole("combobox", { name: "Keyword" });
+  arrive = await holdScripts(page);
+  await page.goto("/", { waitUntil: "commit" });
+  await keyword.fill("django");
+  arrive();
+  await expect(page.getByText("of 48 jobs")).toBeVisible();
+  await expect(keyword).toHaveValue("django");
+  await keyword.press("Enter");
+  await expect(page).toHaveURL("/?q=django");
+  await expect(page.getByText("of 12 jobs")).toBeVisible();
+
+  // … and before.
+  arrive = await holdScripts(page);
+  await page.goto("/", { waitUntil: "commit" });
+  await keyword.fill("django");
+  await keyword.press("Enter");
+  await page.waitForURL("/?q=django", { waitUntil: "commit" });
+  arrive();
+  await expect(page.getByText("of 12 jobs")).toBeVisible();
+
+  // A place: its list opens.
+  arrive = await holdScripts(page);
+  await page.goto("/", { waitUntil: "commit" });
+  await page.getByRole("combobox", { name: "Places" }).fill("bangal");
+  arrive();
+  await page.getByRole("option", { name: /Bengaluru/ }).click();
+  await expect(page).toHaveURL("/?location=Bengaluru");
 });
 
 test("a sleeping server: the page waits, and goes on by itself", async ({ page }) => {

@@ -23,7 +23,8 @@ export default function KeywordField({ value, suggestions, onChange }: KeywordFi
   };
 
   return (
-    <Autocomplete.Root items={suggestions} limit={8} value={text}
+    // The name is that in the address: so Enter works even before the scripts are there.
+    <Autocomplete.Root name="q" items={suggestions} limit={8} value={text}
       onValueChange={(next, { reason }) => (reason === "item-press" || reason === "clear-press" ? use(next) : setTyped(next))}>
       <form role="search" onSubmit={(event) => { event.preventDefault(); use(text); }}>
         <label>

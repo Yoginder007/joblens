@@ -15,10 +15,11 @@ trailer << /Root 1 0 R >>
 %%EOF`);
 }
 
-const RESUME = pdf(
+/** Asha's résumé, as a file field takes it. */
+export const RESUME = { name: "resume.pdf", mimeType: "application/pdf", buffer: pdf(
   "Asha Test", "Backend Engineer", "Experience: 4 years",
   "Skills: Python, Django, FastAPI, PostgreSQL, Redis, Docker, AWS"
-);
+) };
 
 /** From the form on the match page to the list of matches. `filters`: as in the address. */
 export async function findMatches(page: Page, guest?: { name: string; email: string }, filters = ""): Promise<void> {
@@ -27,7 +28,7 @@ export async function findMatches(page: Page, guest?: { name: string; email: str
     await page.getByLabel("Full name").fill(guest.name);
     await page.getByLabel("Email").fill(guest.email);
   }
-  await page.getByLabel("Résumé (PDF)").setInputFiles({ name: "resume.pdf", mimeType: "application/pdf", buffer: RESUME });
+  await page.getByLabel("Résumé (PDF)").setInputFiles(RESUME);
   await page.getByRole("button", { name: "Set preferences" }).click();
   await page.getByRole("button", { name: "Review" }).last().click();
   await page.getByRole("button", { name: "Find matching jobs" }).click();

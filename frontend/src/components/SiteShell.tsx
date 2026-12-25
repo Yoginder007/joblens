@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { changeAddress, filtersInAddress } from "@/lib/address";
 import { API_BASE } from "@/lib/config";
 import { useServer } from "@/lib/server";
+import { useEarlyInput } from "@/lib/useEarlyInput";
 import { MatchContext, useMatchFlow, type DialogName } from "@/lib/useMatchFlow";
 import AuthModal from "./AuthModal";
 import DeleteData from "./DeleteData";
@@ -30,6 +31,7 @@ export default function SiteShell({ children }: { children: ReactNode }) {
   const closeDialog = useCallback(() => setDialog((last) => last && { ...last, open: false }), []);
   const box = { open: !!dialog?.open, onClose: closeDialog };
   const match = useMatchFlow(path === "/match", openDialog);
+  useEarlyInput();
 
   // After "Back", or a link from an email in the same tab, there is another page below the box.
   useEffect(() => {
