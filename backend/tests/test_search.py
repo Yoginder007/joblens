@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.domains.jobs.repository import _terms
 from app.domains.jobs.service import forget_options
 from app.services.skills import extract_skills
 
@@ -93,6 +94,11 @@ def test_skills_are_found_by_all_their_names(search, add_jobs, typed, found):
     for title, text in texts.items():
         add_jobs(1, title=title, description=text, technical_skills=extract_skills(text), company="GitLab" if title == "GitLab" else "Acme")
     assert set(_titles(search(q=typed, limit=50))) == found
+
+
+def test_a_search_compares_each_word_once_and_not_endlessly_many():
+    assert _terms("java JAVA,  java k8s") == [("java", "Java"), ("k8s", "Kubernetes")]
+    assert len(_terms(" ".join("abcdefghijklmnopqrstuvwxyz"))) == 12
 
 
 def test_titles_first_when_sorted_by_relevance(search, add_jobs):

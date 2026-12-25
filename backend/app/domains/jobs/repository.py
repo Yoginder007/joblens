@@ -224,11 +224,13 @@ def _is_in(place: str) -> ColumnElement[bool]:
 
 # People write these with a space, a hyphen, or as one word.
 _SPLIT_WORDS = re.compile(r"\b(front|back|full)[ -]?(end|stack)\b")
+_MOST_TERMS = 12  # each one costs a look into every text
 
 
 def _terms(q: str | None) -> list[tuple[str, str | None]]:
     """What has to appear in a job: words, and names of skills with their skill."""
-    return split_search(_SPLIT_WORDS.sub(r"\1_\2", (q or "").lower()))
+    found = split_search(_SPLIT_WORDS.sub(r"\1_\2", (q or "").lower()))
+    return list(dict.fromkeys(found))[:_MOST_TERMS]
 
 
 def _mentions(typed: str, skill: str | None) -> ColumnElement[bool]:

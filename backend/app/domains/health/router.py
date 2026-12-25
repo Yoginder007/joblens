@@ -23,6 +23,7 @@ async def alive():
 
 
 @router.get("/health", response_model=Health)
+@router.head("/health", include_in_schema=False)
 def health(response: Response, db: Session = Depends(get_db)):
     """503 while the database can't be reached."""
     settings = get_settings()

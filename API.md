@@ -142,7 +142,7 @@ An unknown parameter is refused with `422`, so a typo can't show unfiltered jobs
 
 | param | type | notes |
 |-------|------|-------|
-| `q` | string | every word has to be in the title, company, skills or description, as a whole word: `java` doesn't find JavaScript, but `k8s` finds Kubernetes |
+| `q` | string | every word has to be in the title, company, skills or description, as a whole word: `java` doesn't find JavaScript, but `k8s` finds Kubernetes; the first 12 words count |
 | `location` | list | a place in any spelling (`Bangalore` and `Bengaluru` are the same), `India` or `Remote` |
 | `work_model` | string | `remote` · `hybrid` · `on-site` |
 | `job_type` | string | `full-time` · `part-time` · `contract` · `internship` |

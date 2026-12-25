@@ -19,6 +19,7 @@ def test_health(client, add_jobs):
     assert (body["status"], body["database"], body["active_jobs"], body["outdated_vectors"]) == ("healthy", "connected", 2, 2)
     assert body["last_refreshed_at"][:10] == NOW.date().isoformat()
     assert not set(body) & {"candidates", "ready_resumes"}  # nobody else's business
+    assert client.head("/api/health").status_code == 200  # many monitors ask this way
 
 
 def test_health_without_the_database(client, monkeypatch):
