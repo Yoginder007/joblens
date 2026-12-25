@@ -170,6 +170,31 @@ def test_texts_of_old_resumes_go_and_nothing_else(engine, config):
     assert resumes("to_jsonb(r) - 'raw_text'") == everything_else
 
 
+def test_unused_columns_go_and_every_row_stays(engine, config):
+    command.upgrade(config, "0010")
+    with engine.begin() as db:
+        for row in (
+            "candidates (id, email, full_name, api_token_hash) VALUES (gen_random_uuid(), 'a@example.com', 'A', 'old')",
+            "resumes (id, candidate_id, file_name, file_path, status) SELECT gen_random_uuid(), id, 'cv.pdf', '', 'ready' FROM candidates",
+            "jobs (id, title, company, description, source, source_id) VALUES (gen_random_uuid(), 'SRE', 'Acme', 'x', 'Acme', '1')",
+            "job_matches (id, resume_id, job_id, match_score, hard_filter_passed) SELECT gen_random_uuid(), r.id, j.id, 50, true FROM resumes r, jobs j",
+            "job_boards (id, name, label) VALUES (gen_random_uuid(), 'acme', 'Acme')",
+            "scrape_runs (id, tier, returned) VALUES (gen_random_uuid(), 'free', 5)",
+        ):
+            db.execute(text(f"INSERT INTO {row}"))
+
+    def rows() -> list:
+        """Everything that is left, without the columns that go."""
+        gone = "'{api_token_hash,raw_text,is_remote,industry,company_rating,company_size,returned,inserted,updated}'::text[]"
+        with engine.connect() as db:
+            return [db.execute(text(f"SELECT to_jsonb(t) - {gone} FROM {table} t")).scalar_one()
+                    for table in ("candidates", "resumes", "jobs", "scrape_runs")]
+
+    before = rows()
+    command.upgrade(config, "0011")
+    assert rows() == before
+
+
 def test_every_step_can_be_undone_and_repeated(engine, config):
     command.upgrade(config, "head")
     command.downgrade(config, "base")
@@ -189,16 +214,4 @@ def test_models_and_migrations_describe_the_same_tables(engine, config):
             kind, item = difference[0], difference[-1]
             table = getattr(item, "table", None)
             differences.add((kind, table.name if table is not None else item.name, item.name))
-    assert differences == {
-        # Not used any more. Removing them deletes data, so that needs its own step.
-        ("remove_index", "job_matches", "idx_match_resume_score"),
-        ("remove_index", "job_matches", "ix_job_matches_job_id"),
-        ("remove_index", "job_matches", "ix_job_matches_resume_id"),
-        ("remove_column", "candidates", "api_token_hash"),
-        ("remove_column", "resumes", "raw_text"),
-        ("remove_table", "job_boards", "job_boards"),
-        ("remove_table", "job_matches", "job_matches"),
-        ("remove_index", "jobs", "idx_job_industry"),
-        *(("remove_column", "jobs", name) for name in ("industry", "company_rating", "company_size", "is_remote")),
-        *(("remove_column", "scrape_runs", name) for name in ("returned", "inserted", "updated")),
-    }
+    assert differences == set()
