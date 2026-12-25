@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { changeAddress, clearFilters, closeJob, useAddress } from "@/lib/address";
 import { searchJobs, type JobSummary } from "@/lib/api";
-import { toParams } from "@/lib/filters";
+import { PAGE_SIZE, pageQuery } from "@/lib/filters";
 import { dateLabel } from "@/lib/ui";
 import { useAnswer } from "@/lib/useAnswer";
 import { useHydrated } from "@/lib/useHydrated";
@@ -18,8 +18,6 @@ import Problem from "./Problem";
 import Skills from "./Skills";
 import { Button } from "./ui/button";
 
-const PAGE_SIZE = 10;
-
 /** The jobs for the filters in the address, page by page. On a wide screen the details
  * stand beside the list, elsewhere they slide in over it. */
 export default function JobList() {
@@ -29,21 +27,13 @@ export default function JobList() {
   const top = useRef<HTMLDivElement>(null);
   const [turn, setTurn] = useState(1); // 1: the pages turn forward, -1: back
 
-  const queryFor = (page: number) => {
-    const params = toParams(filters);
-    params.set("sort_by", filters.q ? sort : "date");
-    params.set("limit", String(PAGE_SIZE));
-    params.set("offset", String((page - 1) * PAGE_SIZE));
-    params.set("include_facets", "false");
-    return params.toString();
-  };
-  const { data, error, loading, slow, retry } = useAnswer(ready ? queryFor(page) : null, searchJobs);
+  const { data, error, loading, slow, retry } = useAnswer(ready ? pageQuery(filters, sort, page) : null, searchJobs);
   const jobs = data?.jobs ?? [];
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   // Have the next page ready before somebody asks for it.
-  const next = data && !loading && page < pages ? queryFor(page + 1) : null;
+  const next = data && !loading && page < pages ? pageQuery(filters, sort, page + 1) : null;
   useEffect(() => {
     if (next) searchJobs(next).catch(() => {});
   }, [next]);

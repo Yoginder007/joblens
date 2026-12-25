@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { Geist } from "next/font/google";
+import { preconnect } from "react-dom";
 import SiteShell from "@/components/SiteShell";
 import { ThemeProvider } from "@/components/ThemeProvider";
+import { API_BASE } from "@/lib/config";
 import "./globals.css";
 
 const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
@@ -20,6 +22,7 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  preconnect(API_BASE, { crossOrigin: "anonymous" }); // every page needs it soon
   return (
     // The theme is set by a script before React starts, so the class may differ.
     <html lang="en" suppressHydrationWarning className={geist.variable}>

@@ -1,8 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { useAddress } from "@/lib/address";
-import { refreshLabel } from "@/lib/ui";
+import { API_BASE } from "@/lib/config";
+import { pageQuery } from "@/lib/filters";
 import { useServer } from "@/lib/server";
+import { refreshLabel } from "@/lib/ui";
+import { useHydrated } from "@/lib/useHydrated";
 import AnimatedNumber from "./AnimatedNumber";
 import { FilterBar } from "./Filters";
 import Hero from "./Hero";
@@ -16,6 +20,7 @@ export default function Browse() {
   const { filters, sort } = useAddress();
   return (
     <WhenAwake>
+      <EarlyList />
       <Hero title={<>Discover <RotatingWord words={["every open role.", "your next role.", "the perfect fit."]} /></>}
         subtitle="Browse every open job across all our sources. No résumé needed.">
         <LiveRoles />
@@ -23,6 +28,15 @@ export default function Browse() {
       <FilterBar withNumbers>{filters.q && <SortChoice sort={sort} />}</FilterBar>
       <JobList />
     </WhenAwake>
+  );
+}
+
+/** The list as nearly everybody sees it first. Named in the prepared page, so the browser
+ * asks for it at once, instead of waiting for our scripts. */
+function EarlyList() {
+  const [prepared] = useState(!useHydrated());
+  return prepared && (
+    <link rel="preload" as="fetch" crossOrigin="anonymous" href={`${API_BASE}/api/jobs/search?${pageQuery({}, "date", 1)}`} />
   );
 }
 

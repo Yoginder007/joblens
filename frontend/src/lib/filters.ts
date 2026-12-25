@@ -91,6 +91,18 @@ export function toParams(filters: JobFilters): URLSearchParams {
   return params;
 }
 
+export const PAGE_SIZE = 10;
+
+/** What "Browse" asks the server for: one page of the list. */
+export function pageQuery(filters: JobFilters, sort: string, page: number): string {
+  const params = toParams(filters);
+  params.set("sort_by", filters.q ? sort : "date");
+  params.set("limit", String(PAGE_SIZE));
+  params.set("offset", String((page - 1) * PAGE_SIZE));
+  params.set("include_facets", "false");
+  return params.toString();
+}
+
 /** Whatever can't be a filter is left out. Links get cut off, or edited by hand. */
 export function fromParams(params: URLSearchParams): JobFilters {
   const filters: JobFilters = {};

@@ -1,7 +1,8 @@
 /* All calls to the backend. API.md describes the endpoints; those marked with a
  * lock there take the token of the current login (lib/session.ts). */
+import { API_BASE } from "./config";
 import type { JobFilters } from "./filters";
-import { API_BASE, whenAwake } from "./server";
+import { whenAwake } from "./server";
 
 /** A refused request, in words that can be shown to the person. */
 export class ApiError extends Error {

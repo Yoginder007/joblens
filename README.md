@@ -6,7 +6,7 @@
 
 **🔗 Live demo:** [joblens-match.vercel.app](https://joblens-match.vercel.app) · **API + Swagger docs:** [joblens-api-xi3l.onrender.com/api/docs](https://joblens-api-xi3l.onrender.com/api/docs)
 
-`FastAPI` · `SQLAlchemy 2.0` · `PostgreSQL + pgvector` · `Celery` · `Next.js 16` · `Tailwind v4` · `TypeScript` · `framer-motion`
+`FastAPI` · `SQLAlchemy 2.0` · `PostgreSQL + pgvector` · `Celery` · `Next.js 16` · `Tailwind v4` · `TypeScript`
 
 > ℹ️ The backend runs on a free Render instance that sleeps after ~15 min idle.
 > Cold starts show an **animated waking screen** while the app retries in the
@@ -72,8 +72,8 @@
 ```
 Next.js 16 (Vercel)  ──HTTPS──▶  FastAPI (Render)  ──▶  PostgreSQL + pgvector (Neon)
   App Router, Tailwind v4,           domain-driven           exact vector
-  framer-motion, bearer-token        services + Celery        distances
-  session in localStorage            workers (alerts)
+  bearer-token session in            services + Celery        distances
+  localStorage                       workers (alerts)
 ```
 
 **Backend is domain-driven** — each domain (`candidates`, `resumes`, `jobs`,

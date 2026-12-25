@@ -1,11 +1,10 @@
 "use client";
 
-/* Where the backend is, and whether it is awake. The free one sleeps when nobody is
- * there and needs about a minute to wake up. One loop asks until it answers. */
+/* Is the backend awake? The free one sleeps when nobody is there and needs about a
+ * minute to wake up. One loop asks until it answers. */
 
 import { useSyncExternalStore } from "react";
-
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import { API_BASE } from "./config";
 
 /** The part of `GET /api/health` that the site uses. */
 interface Health {

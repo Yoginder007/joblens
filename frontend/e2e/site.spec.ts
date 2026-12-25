@@ -188,11 +188,12 @@ test("a slow answer, and one that fails", async ({ page }) => {
     await route.fulfill({ status: 500, headers: { "Access-Control-Allow-Origin": "*" }, json: {} });
   });
   await page.clock.install();
-  const asked = page.waitForRequest(/\/api\/jobs\/search/);
   await page.goto("/");
-  await asked;
-  await page.clock.fastForward(5_000);
-  await expect(page.getByText("Still trying")).toBeVisible();
+  // Again, if the page's own clock hadn't started yet.
+  await expect(async () => {
+    await page.clock.fastForward(5_000);
+    await expect(page.getByText("Still trying")).toBeVisible({ timeout: 500 });
+  }).toPass();
 
   answer();
   await expect(page.locator("main").getByRole("alert")).toContainText("The server answered with an error (500).");
@@ -217,6 +218,15 @@ for (const theme of ["light", "dark"]) {
       const { violations } = await new AxeBuilder({ page }).analyze();
       expect(violations.map(({ id, nodes }) => [id, ...nodes.map((node) => node.html)])).toEqual([]);
     }).toPass({ timeout: 5_000 });
+    // Nothing sticks out at the side, and no field is too low for its text.
+    const fits = async (width: number) => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      expect(await page.locator(".field").evaluateAll((fields) => fields.filter((field) => {
+        const style = getComputedStyle(field);
+        const room = field.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+        return room < (parseFloat(style.lineHeight) || 1.2 * parseFloat(style.fontSize));
+      }).map((field) => field.outerHTML))).toEqual([]);
+    };
     for (const width of [320, 1280]) {
       await page.setViewportSize({ width, height: 800 });
       await page.goto("/?q=python");
@@ -224,13 +234,14 @@ for (const theme of ["light", "dark"]) {
       await page.getByRole("button", { name: "More filters" }).click();
       await expect(page.getByRole("button", { name: /^3–5 years/ })).toContainText("jobs"); // with its number
       await check();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await fits(width);
       await page.getByRole("button", { name: "Log in" }).click();
       await expect(dialog(page)).toBeVisible();
       await check();
+      await fits(width);
       await findMatches(page, { name: "Asha Test", email: `asha-${theme}-${width}@example.com` });
       await check();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await fits(width);
       await page.evaluate(() => localStorage.removeItem("jobmatch.session"));
     }
   });

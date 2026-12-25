@@ -34,8 +34,8 @@ const nextConfig: NextConfig = {
     }];
   },
   experimental: {
-    // Import only the parts of these that are used; Next.js doesn't do it by itself for them.
-    optimizePackageImports: ["framer-motion", "@base-ui/react"],
+    // Import only the parts of it that are used; Next.js doesn't do it by itself.
+    optimizePackageImports: ["@base-ui/react"],
   },
 };
 

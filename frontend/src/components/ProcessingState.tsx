@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "framer-motion";
 import type { MatchStatus } from "@/lib/useMatchFlow";
 import Icon, { type IconName } from "./Icon";
 import { Button } from "./ui/button";
@@ -29,11 +28,11 @@ export default function ProcessingState({ status, fileName, onCancel }: Processi
   return (
     <div className="flex flex-col items-center rounded-xl border border-border bg-card p-6 shadow-sm motion-safe:animate-enter sm:p-12">
       <div className="relative mb-8">
-        <motion.div animate={{ scale: done ? 1 : [1, 1.06, 1] }} transition={{ repeat: done ? 0 : Infinity, duration: 2, ease: "easeInOut" }}
-          className={`flex size-24 items-center justify-center rounded-3xl border ${
-            done ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "border-border bg-muted text-foreground"}`}>
+        <div className={`flex size-24 items-center justify-center rounded-3xl border ${
+          done ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+            : "border-border bg-muted text-foreground motion-safe:animate-breathe"}`}>
           <Icon key={current} name={STEPS[current].icon} className="size-12 motion-safe:animate-enter" />
-        </motion.div>
+        </div>
         {!done && <span aria-hidden className="pointer-events-none absolute inset-0 rounded-3xl border-2 border-foreground/20 motion-safe:animate-ping" />}
       </div>
 

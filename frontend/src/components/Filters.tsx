@@ -1,13 +1,12 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { Collapsible } from "@base-ui/react/collapsible";
 import { changeFilters, useAddress } from "@/lib/address";
 import { getPortals, getSearchOptions, searchJobs, type Counts, type Portal } from "@/lib/api";
 import {
   EXPERIENCE, JOB_TYPES, POSTED_WITHIN, WORK_MODELS, asksForYears, jobsAtLevel, levelOf, pillsOf, toParams, type Choice,
 } from "@/lib/filters";
-import { EASE } from "@/lib/motion";
 import { useAnswer } from "@/lib/useAnswer";
 import Choices from "./Choices";
 import FilterPills from "./FilterPills";
@@ -30,7 +29,7 @@ export function FilterBar({ withNumbers = false, children }: FilterBarProps) {
   const [open, setOpen] = useState(false);
   const { data } = useNumbers(withNumbers && open);
   const folded = pillsOf({ ...filters, q: undefined, location: undefined }).length;
-  const box = useRef<HTMLElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
 
   const showJobs = () => {
@@ -40,10 +39,11 @@ export function FilterBar({ withNumbers = false, children }: FilterBarProps) {
   };
 
   return (
-    <section ref={box} aria-label="Search and filters" className="panel mb-8 scroll-mt-32 space-y-4 p-4 sm:p-6">
+    <Collapsible.Root ref={box} open={open} onOpenChange={setOpen}
+      role="region" aria-label="Search and filters" className="panel mb-8 scroll-mt-32 space-y-4 p-4 sm:p-6">
       <SearchFields />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Button ref={toggle} variant="outline" size="lg" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Collapsible.Trigger ref={toggle} render={<Button variant="outline" size="lg" />}>
           <Icon name="filter" />
           {open ? "Fewer filters" : "More filters"}
           {folded > 0 && (
@@ -51,25 +51,20 @@ export function FilterBar({ withNumbers = false, children }: FilterBarProps) {
               {folded}<span className="sr-only"> in use</span>
             </span>
           )}
-        </Button>
+        </Collapsible.Trigger>
         {children}
       </div>
       <FilterPills filters={filters} />
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.35, ease: EASE }} className="-mx-1 overflow-hidden px-1">
-            <div className="border-t border-border pb-1 pt-5">
-              <MoreFilters counts={data?.facets} />
-              {/* The list has followed every choice, but on a phone it is far below. */}
-              <Button size="lg" className="mt-8 w-full sm:w-auto sm:px-5" onClick={showJobs}>
-                {data ? `Show ${data.total} ${data.total === 1 ? "job" : "jobs"}` : "Show the jobs"}
-              </Button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </section>
+      <Collapsible.Panel className="-mx-1 h-(--collapsible-panel-height) overflow-hidden px-1 transition-[height,opacity] duration-350 ease-enter data-ending-style:h-0 data-ending-style:opacity-0 data-starting-style:h-0 data-starting-style:opacity-0">
+        <div className="border-t border-border pb-1 pt-5">
+          <MoreFilters counts={data?.facets} />
+          {/* The list has followed every choice, but on a phone it is far below. */}
+          <Button size="lg" className="mt-8 w-full sm:w-auto sm:px-5" onClick={showJobs}>
+            {data ? `Show ${data.total} ${data.total === 1 ? "job" : "jobs"}` : "Show the jobs"}
+          </Button>
+        </div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 

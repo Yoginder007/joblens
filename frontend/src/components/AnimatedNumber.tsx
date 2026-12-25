@@ -1,26 +1,34 @@
 "use client";
 
-import { useEffect } from "react";
-import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
-import { EASE } from "@/lib/motion";
+import { useEffect, useRef } from "react";
+
+const TAKES_MS = 1_100;
 
 /** A whole number that counts up to its value. */
 export default function AnimatedNumber({ value }: { value: number }) {
-  const still = useReducedMotion();
-  const shown = useMotionValue(still ? value : 0);
-  const text = useTransform(shown, (n) => n.toFixed(0));
+  const box = useRef<HTMLSpanElement>(null);
+  const shown = useRef(0);
 
   useEffect(() => {
-    if (still) return shown.set(value);
-    const counting = animate(shown, value, { duration: 1.1, ease: EASE });
-    return () => counting.stop();
-  }, [value, still, shown]);
+    const from = shown.current;
+    const begin = performance.now();
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let frame = 0;
+    const count = (now: number) => {
+      const part = still ? 1 : Math.min(Math.max(now - begin, 0) / TAKES_MS, 1);
+      shown.current = Math.round(value - (value - from) * (1 - part) ** 4); // fast first, then slower
+      if (box.current) box.current.textContent = String(shown.current);
+      if (part < 1) frame = requestAnimationFrame(count);
+    };
+    frame = requestAnimationFrame(count);
+    return () => cancelAnimationFrame(frame);
+  }, [value]);
 
   return (
     <span className="tabular-nums">
       {/* A screen reader gets the number at once, and only once. */}
       <span className="sr-only">{value}</span>
-      <motion.span aria-hidden>{text}</motion.span>
+      <span aria-hidden ref={box}>0</span>
     </span>
   );
 }
