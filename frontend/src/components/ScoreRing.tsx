@@ -2,6 +2,7 @@
 
 import { motion } from "framer-motion";
 import AnimatedNumber from "./AnimatedNumber";
+import { EASE } from "@/lib/motion";
 
 interface ScoreRingProps {
   value: number; // 0–100
@@ -24,7 +25,7 @@ export default function ScoreRing({ value, size = 54 }: ScoreRingProps) {
           className="stroke-primary"
           initial={{ pathLength: 0 }}
           animate={{ pathLength: Math.max(0.02, Math.min(value, 100) / 100) }}
-          transition={{ duration: 1.1, ease: [0.16, 1, 0.3, 1], delay: 0.15 }}
+          transition={{ duration: 1.1, ease: EASE, delay: 0.15 }}
         />
       </svg>
       <span className="absolute inset-0 flex items-center justify-center text-[11px] font-bold text-foreground tabular-nums">

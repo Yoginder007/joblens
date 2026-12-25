@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { companyDomain, companyInitials, faviconUrl } from "@/lib/ui";
+import { companyDomain, initials, faviconUrl } from "@/lib/ui";
 
 interface CompanyAvatarProps {
   name: string;
@@ -39,7 +39,7 @@ export default function CompanyAvatar({
     >
       {/* Fallback layer — initials. Hidden once a logo loads. */}
       {!logoOk && (
-        <span className={`font-semibold text-foreground ${textClassName}`}>{companyInitials(name)}</span>
+        <span className={`font-semibold text-foreground ${textClassName}`}>{initials(name)}</span>
       )}
       {/* Real favicon. Fades in on load; on error we drop back to the initials. */}
       {showLogo && (

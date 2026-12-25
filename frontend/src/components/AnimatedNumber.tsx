@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
+import { EASE } from "@/lib/motion";
 
 interface AnimatedNumberProps {
   value: number;
@@ -25,7 +26,7 @@ export default function AnimatedNumber({
       mv.set(value);
       return;
     }
-    const controls = animate(mv, value, { duration, ease: [0.16, 1, 0.3, 1] });
+    const controls = animate(mv, value, { duration, ease: EASE });
     return () => controls.stop();
   }, [value, duration, reduce, mv]);
 

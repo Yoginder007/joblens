@@ -7,6 +7,7 @@ import Dropdown, { type DropdownOption } from "./Dropdown";
 import FilterPills, { type Pill } from "./FilterPills";
 import MultiDropdown from "./MultiDropdown";
 import { useFilterOptions } from "@/lib/useFilterOptions";
+import { EASE } from "@/lib/motion";
 
 interface Props {
   onFiltersChange: (filters: SearchV2Filters) => void;
@@ -157,7 +158,7 @@ export default function AdvancedSearchPanel({ onFiltersChange, disabled, facets,
     <motion.div
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+      transition={{ duration: 0.5, ease: EASE }}
       className="glass-strong rounded-2xl p-6"
     >
       {/* Header doubles as the expand/collapse control so results stay above
@@ -195,7 +196,7 @@ export default function AdvancedSearchPanel({ onFiltersChange, disabled, facets,
           )}
           <motion.svg
             animate={{ rotate: expanded ? 180 : 0 }}
-            transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.3, ease: EASE }}
             className="w-4 h-4 text-fg/40 group-hover/hdr:text-fg/80 transition-colors"
             fill="none" viewBox="0 0 24 24" stroke="currentColor"
           >
@@ -211,7 +212,7 @@ export default function AdvancedSearchPanel({ onFiltersChange, disabled, facets,
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.45, ease: EASE }}
             onAnimationComplete={() => setSettled(true)}
             className={settled ? "overflow-visible" : "overflow-hidden"}
           >

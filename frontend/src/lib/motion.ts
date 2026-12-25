@@ -3,21 +3,12 @@
  * MotionConfig / useReducedMotion where used. */
 import type { Variants } from "framer-motion";
 
-const EASE = [0.19, 1, 0.22, 1] as const; // expo-out (snappy enter easing)
+/** The curve for things that appear; the same as --ease-enter in globals.css. */
+export const EASE = [0.19, 1, 0.22, 1] as const;
 
 export const fadeUp: Variants = {
   hidden: { opacity: 0, y: 24 },
   show: { opacity: 1, y: 0, transition: { duration: 0.55, ease: EASE } },
-};
-
-export const fadeIn: Variants = {
-  hidden: { opacity: 0 },
-  show: { opacity: 1, transition: { duration: 0.5, ease: EASE } },
-};
-
-export const scaleIn: Variants = {
-  hidden: { opacity: 0, scale: 0.96 },
-  show: { opacity: 1, scale: 1, transition: { duration: 0.45, ease: EASE } },
 };
 
 export const staggerItem: Variants = {

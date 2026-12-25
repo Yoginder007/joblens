@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { BackendStatus } from "@/lib/useBackendStatus";
+import { EASE } from "@/lib/motion";
 
 const MESSAGES = [
   "Contacting the server…",
@@ -47,7 +48,7 @@ export default function BackendWakingScreen({
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+      transition={{ duration: 0.4, ease: EASE }}
       className="max-w-md mx-auto"
     >
       <div className="p-10 border border-border rounded-2xl bg-card shadow-sm text-center">

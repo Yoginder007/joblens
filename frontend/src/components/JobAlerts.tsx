@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -9,7 +9,8 @@ import {
   type SearchFilters,
   type Subscription,
 } from "@/lib/api";
-import { getToken } from "@/lib/session";
+import { useSession } from "@/lib/session";
+import { EASE } from "@/lib/motion";
 
 interface JobAlertsProps {
   resumeId: string;
@@ -24,7 +25,7 @@ export default function JobAlerts({ resumeId, filters }: JobAlertsProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const token = getToken();
+  const token = useSession()?.token;
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -83,7 +84,7 @@ export default function JobAlerts({ resumeId, filters }: JobAlertsProps) {
     <motion.div
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+      transition={{ duration: 0.5, ease: EASE }}
       className="rounded-2xl glass p-5 mb-8 relative overflow-hidden"
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 relative">

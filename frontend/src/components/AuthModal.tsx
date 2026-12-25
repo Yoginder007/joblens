@@ -1,196 +1,155 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { login, signup, type CandidateCreated } from "@/lib/api";
-import { setSession } from "@/lib/session";
+import { useRef, useState, type FormEvent } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import { motion } from "framer-motion";
+import { login, signup } from "@/lib/api";
+import { getSession, saveLogin } from "@/lib/session";
+
+export type AuthMode = "login" | "signup";
 
 interface AuthModalProps {
   open: boolean;
-  initialMode?: "login" | "signup";
+  initialMode: AuthMode;
   onClose: () => void;
-  onAuthed: (user: CandidateCreated) => void;
 }
 
-/**
- * Animated login / signup modal. Tab toggle slides a pill between the two modes;
- * the form fields cross-fade; password has a show/hide; errors animate in.
- */
-export default function AuthModal({ open, initialMode = "login", onClose, onAuthed }: AuthModalProps) {
-  const [mode, setMode] = useState<"login" | "signup">(initialMode);
-  const [email, setEmail] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPw, setShowPw] = useState(false);
+/** Log-in and sign-up box. The dialog keeps the focus inside and closes with Escape. */
+export default function AuthModal({ open, initialMode, onClose }: AuthModalProps) {
+  const box = useRef<HTMLDivElement>(null);
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+        <Dialog.Popup ref={box}
+          // Not on a phone: the keyboard would cover half of the box.
+          initialFocus={(input) => input === "touch" || box.current?.querySelector("input")}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto glass-popover rounded-3xl p-7 outline-none transition duration-200 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0">
+          <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center">
+                <svg className="w-5 h-5 text-primary-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
+                  <circle cx="11" cy="11" r="7" strokeWidth={2} strokeDasharray="3 3" />
+                  <circle cx="11" cy="11" r="3" strokeWidth={2} />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16.5 16.5L21 21" />
+                </svg>
+              </div>
+              <Dialog.Title className="font-extrabold tracking-tight text-fg">Your JobLens account</Dialog.Title>
+            </div>
+            <Dialog.Close aria-label="Close"
+              className="w-8 h-8 rounded-lg glass glass-hover flex items-center justify-center">
+              <svg className="w-4 h-4 text-fg/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </Dialog.Close>
+          </div>
+          {/* Only there while the box is open, so nothing typed stays behind. */}
+          <AuthForm initialMode={initialMode} onDone={onClose} />
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function AuthForm({ initialMode, onDone }: { initialMode: AuthMode; onDone: () => void }) {
+  const [mode, setMode] = useState(initialMode);
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isSignup = mode === "signup";
 
-  useEffect(() => {
-    // Reset mode/error when the modal (re)opens — intentional sync from props.
-    if (open) {
-      /* eslint-disable react-hooks/set-state-in-effect */
-      setMode(initialMode);
-      setError(null);
-      /* eslint-enable react-hooks/set-state-in-effect */
-    }
-  }, [open, initialMode]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [open, onClose]);
-
-  const submit = async () => {
+  const switchTo = (next: AuthMode) => {
+    setMode(next);
     setError(null);
-    if (!email || !password || (mode === "signup" && !fullName)) {
-      setError("Please fill in all fields.");
-      return;
-    }
-    if (mode === "signup" && password.length < 8) {
-      setError("Password must be at least 8 characters.");
-      return;
-    }
+  };
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const field = (name: string) => String(new FormData(event.currentTarget).get(name) ?? "");
+    const [email, password, name] = [field("email"), field("password"), field("name")];
     setBusy(true);
+    setError(null);
     try {
-      const user = mode === "signup"
-        ? await signup(email, fullName, password)
+      const result = isSignup
+        ? await signup(email, name, password, getSession()?.token)
         : await login(email, password);
-      setSession({
-        token: user.access_token,
-        candidateId: user.id,
-        email: user.email,
-        fullName: user.full_name,
-        account: true,
-      });
-      onAuthed(user);
+      saveLogin(result, true);
+      onDone();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
-    } finally {
       setBusy(false);
     }
   };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            onClick={onClose}
-            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm"
-          />
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-none">
-            <motion.div
-              initial={{ opacity: 0, y: 24, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 24, scale: 0.96 }}
-              transition={{ type: "spring", stiffness: 320, damping: 28 }}
-              className="pointer-events-auto w-full max-w-md glass-popover rounded-3xl p-7 relative overflow-hidden"
-            >
-              {/* Header */}
-              <div className="relative flex items-center justify-between mb-6">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center">
-                    <svg className="w-5 h-5 text-primary-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <circle cx="11" cy="11" r="7" strokeWidth={2} strokeDasharray="3 3" />
-                      <circle cx="11" cy="11" r="3" strokeWidth={2} />
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16.5 16.5L21 21" />
-                    </svg>
-                  </div>
-                  <span className="font-extrabold tracking-tight text-fg">JobLens</span>
-                </div>
-                <button onClick={onClose} aria-label="Close"
-                  className="w-8 h-8 rounded-lg glass glass-hover flex items-center justify-center">
-                  <svg className="w-4 h-4 text-fg/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
+    <>
+      <div className="relative flex bg-fg/[0.05] rounded-xl p-1 mb-6">
+        {(["login", "signup"] as const).map((m) => (
+          <button key={m} type="button" onClick={() => switchTo(m)} aria-pressed={mode === m}
+            className={`relative flex-1 py-2 rounded-lg text-xs font-bold z-10 transition-colors ${
+              mode === m ? "on-accent" : "text-muted-foreground hover:text-foreground"
+            }`}>
+            {mode === m && (
+              <motion.div layoutId="authPill" className="absolute inset-0 bg-accent rounded-lg -z-10"
+                transition={{ type: "spring", stiffness: 380, damping: 30 }} />
+            )}
+            {m === "login" ? "Log In" : "Sign Up"}
+          </button>
+        ))}
+      </div>
 
-              {/* Mode toggle */}
-              <div className="relative flex bg-fg/[0.05] rounded-xl p-1 mb-6">
-                {(["login", "signup"] as const).map((m) => (
-                  <button key={m} type="button" onClick={() => { setMode(m); setError(null); }}
-                    className={`relative flex-1 py-2 rounded-lg text-xs font-bold z-10 transition-colors ${
-                      mode === m ? "on-accent" : "text-fg/50 hover:text-fg/80"
-                    }`}>
-                    {mode === m && (
-                      <motion.div layoutId="authPill" className="absolute inset-0 bg-accent rounded-lg -z-10"
-                        transition={{ type: "spring", stiffness: 380, damping: 30 }} />
-                    )}
-                    {m === "login" ? "Log In" : "Sign Up"}
-                  </button>
-                ))}
-              </div>
+      <form onSubmit={submit} className="space-y-3">
+        {isSignup && (
+          <Field label="Full name">
+            <input type="text" name="name" required maxLength={255} autoComplete="name" className="input-glass" />
+          </Field>
+        )}
+        <Field label="Email">
+          <input type="email" name="email" required maxLength={255} placeholder="you@example.com"
+            autoComplete={isSignup ? "email" : "username"} className="input-glass" />
+        </Field>
+        <Field label={isSignup ? "Password (at least 8 characters)" : "Password"}>
+          <span className="relative block">
+            <input type={showPassword ? "text" : "password"} name="password" required maxLength={128}
+              minLength={isSignup ? 8 : undefined}
+              autoComplete={isSignup ? "new-password" : "current-password"} className="input-glass pr-10" />
+            <button type="button" onClick={() => setShowPassword((s) => !s)}
+              className="absolute right-1 top-1/2 -translate-y-1/2 p-2 text-muted-foreground hover:text-foreground"
+              aria-label="Show password" aria-pressed={showPassword}>
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden>
+                {showPassword
+                  ? <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88L3 3m6.88 6.88L21 21" />
+                  : <><path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></>}
+              </svg>
+            </button>
+          </span>
+        </Field>
 
-              {/* Fields */}
-              <div className="space-y-3" onKeyDown={(e) => { if (e.key === "Enter") submit(); }}>
-                <AnimatePresence initial={false} mode="popLayout">
-                  {mode === "signup" && (
-                    <motion.input
-                      key="name"
-                      initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
-                      type="text" value={fullName} onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Full name" className="input-glass" autoFocus
-                    />
-                  )}
-                </AnimatePresence>
-                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com" className="input-glass" />
-                <div className="relative">
-                  <input type={showPw ? "text" : "password"} value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={mode === "signup" ? "Password (min 8 chars)" : "Password"}
-                    className="input-glass pr-10" />
-                  <button type="button" onClick={() => setShowPw((s) => !s)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-fg/40 hover:text-fg/70"
-                    aria-label={showPw ? "Hide password" : "Show password"}>
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      {showPw
-                        ? <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88L3 3m6.88 6.88L21 21" />
-                        : <><path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></>}
-                    </svg>
-                  </button>
-                </div>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
 
-                <AnimatePresence>
-                  {error && (
-                    <motion.p
-                      initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
-                      className="text-xs text-destructive">{error}</motion.p>
-                  )}
-                </AnimatePresence>
+        <button type="submit" disabled={busy}
+          className="w-full py-3 rounded-2xl text-sm font-bold bg-primary text-primary-foreground mt-1 transition-colors
+                     disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90">
+          {busy ? (isSignup ? "Creating account…" : "Logging in…") : isSignup ? "Create account" : "Log in"}
+        </button>
+      </form>
 
-                <motion.button
-                  whileHover={{ scale: busy ? 1 : 1.01 }} whileTap={{ scale: busy ? 1 : 0.99 }}
-                  onClick={submit} disabled={busy}
-                  className="w-full py-3 rounded-2xl text-sm font-bold bg-primary text-primary-foreground mt-1 transition-all
-                             disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90">
-                  {busy
-                    ? <span className="inline-flex items-center gap-2"><svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" /><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" /></svg>{mode === "signup" ? "Creating account…" : "Logging in…"}</span>
-                    : (mode === "signup" ? "Create account" : "Log in")}
-                </motion.button>
-              </div>
+      <p className="text-xs text-muted-foreground text-center mt-4">
+        {isSignup ? "Already have an account? " : "New here? "}
+        <button type="button" onClick={() => switchTo(isSignup ? "login" : "signup")}
+          className="text-foreground font-semibold hover:underline">
+          {isSignup ? "Log in" : "Create an account"}
+        </button>
+      </p>
+    </>
+  );
+}
 
-              <p className="text-[11px] text-fg/40 text-center mt-4">
-                {mode === "login" ? "New here? " : "Already have an account? "}
-                <button onClick={() => { setMode(mode === "login" ? "signup" : "login"); setError(null); }}
-                  className="text-foreground font-semibold hover:underline">
-                  {mode === "login" ? "Create an account" : "Log in"}
-                </button>
-              </p>
-            </motion.div>
-          </div>
-        </>
-      )}
-    </AnimatePresence>
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <span className="block text-xs font-medium text-muted-foreground mb-1.5">{label}</span>
+      {children}
+    </label>
   );
 }

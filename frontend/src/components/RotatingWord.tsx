@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
+import { EASE } from "@/lib/motion";
 
 interface RotatingWordProps {
   words: string[];
@@ -36,7 +37,7 @@ export default function RotatingWord({ words, interval = 2600, className = "" }:
               ? { y: "0%", opacity: 1, filter: "blur(0px)" }
               : { y: i === (idx + words.length - 1) % words.length ? "-105%" : "105%", opacity: 0, filter: "blur(6px)" }
           }
-          transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+          transition={{ duration: 0.55, ease: EASE }}
           className={`col-start-1 row-start-1 whitespace-nowrap ${className}`}
         >
           {w}

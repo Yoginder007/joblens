@@ -1,136 +1,101 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import { useState, type DragEvent } from "react";
+import type { Resume } from "@/lib/api";
+
+const MAX_MB = 10; // as MAX_FILE_SIZE_MB on the server
 
 interface ResumeUploaderProps {
-  onFileSelected: (file: File) => void;
-  disabled?: boolean;
+  file: File | null;
+  /** The résumé from an earlier visit, used when no new file is chosen. */
+  saved: Resume | null;
+  onChange: (file: File) => void;
 }
 
-export default function ResumeUploader({ onFileSelected, disabled }: ResumeUploaderProps) {
-  const [dragActive, setDragActive] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+function formatSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
 
-  const handleDrag = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.type === "dragenter" || e.type === "dragover") setDragActive(true);
-    else if (e.type === "dragleave") setDragActive(false);
-  }, []);
+function formatDay(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+}
 
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDragActive(false);
-      const file = e.dataTransfer.files?.[0];
-      if (file && (file.type === "application/pdf" || file.name.endsWith(".pdf"))) {
-        setSelectedFile(file);
-        onFileSelected(file);
-      }
-    },
-    [onFileSelected]
-  );
+function problemWith(file: File): string | null {
+  if (file.type !== "application/pdf" && !/\.pdf$/i.test(file.name)) return "Please choose a PDF file.";
+  if (file.size > MAX_MB * 1024 * 1024) return `This file has ${formatSize(file.size)}. The limit is ${MAX_MB} MB.`;
+  return null;
+}
 
-  const handleFileInput = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (file) {
-        setSelectedFile(file);
-        onFileSelected(file);
-      }
-    },
-    [onFileSelected]
-  );
+/** Choose or drop a PDF. A label around a real file input, so the keyboard works by itself. */
+export default function ResumeUploader({ file, saved, onChange }: ResumeUploaderProps) {
+  const [dragging, setDragging] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
 
-  const openFilePicker = useCallback(() => {
-    if (!disabled) {
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      fileInputRef.current?.click();
+  const name = file?.name ?? saved?.file_name;
+  const note = file ? formatSize(file.size) : saved && `Your résumé from ${formatDay(saved.created_at)}`;
+
+  const take = (chosen: File | undefined) => {
+    if (!chosen) return;
+    const found = problemWith(chosen);
+    setProblem(found);
+    if (!found) onChange(chosen);
+  };
+
+  const onDrag = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault(); // or the browser opens the file instead
+    if (event.type === "dragleave") {
+      // Moving over a child isn't leaving.
+      setDragging(event.currentTarget.contains(event.relatedTarget as Node | null));
+      return;
     }
-  }, [disabled]);
-
-  const formatSize = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1048576).toFixed(1)} MB`;
+    setDragging(event.type === "dragover");
+    if (event.type === "drop") take(event.dataTransfer.files[0]);
   };
 
   return (
-    <motion.div
-      onDragEnter={handleDrag}
-      onDragLeave={handleDrag}
-      onDragOver={handleDrag}
-      onDrop={handleDrop}
-      onClick={openFilePicker}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") openFilePicker(); }}
-      animate={{ scale: dragActive ? 1.02 : 1 }}
-      transition={{ type: "spring", stiffness: 300, damping: 22 }}
-      className={`relative rounded-xl border-2 border-dashed p-8 text-center overflow-hidden transition-colors duration-300
-        ${disabled ? "pointer-events-none opacity-50" : "cursor-pointer"}
-        ${
-          dragActive
-            ? "border-primary bg-muted/50"
-            : selectedFile
-            ? "border-primary bg-card"
-            : "border-border bg-card hover:border-primary/50 hover:bg-muted/20"
-        }`}
-    >
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".pdf,application/pdf"
-        onChange={handleFileInput}
-        className="hidden"
-        disabled={disabled}
-      />
-
-      {selectedFile ? (
-        <div className="flex flex-col items-center gap-3">
-          <motion.div
-            initial={{ scale: 0.6, rotate: -8 }}
-            animate={{ scale: 1, rotate: 0 }}
-            transition={{ type: "spring", stiffness: 300, damping: 18 }}
-            className="w-16 h-16 rounded-xl bg-foreground flex items-center justify-center text-background"
-          >
-            <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+    <div>
+      <label onDragOver={onDrag} onDragLeave={onDrag} onDrop={onDrag}
+        className={`relative block rounded-xl border-2 border-dashed p-8 text-center transition duration-300
+          has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring/50
+          cursor-pointer
+          ${dragging ? "scale-[1.02] border-primary bg-muted/50"
+            : name ? "border-primary bg-card"
+            : "border-border bg-card hover:border-primary/50 hover:bg-muted/20"}`}
+      >
+        <input type="file" accept=".pdf,application/pdf" className="sr-only"
+          aria-label="Résumé (PDF)" aria-describedby="resume-help"
+          onChange={(event) => {
+            take(event.target.files?.[0]);
+            event.target.value = ""; // choosing the same file again must count too
+          }} />
+        <span className="flex flex-col items-center gap-3">
+          <span className={`w-16 h-16 rounded-xl flex items-center justify-center transition-colors duration-300 ${
+            name ? "bg-foreground text-background" : dragging ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+          }`}>
+            <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={name ? 2 : 1.5} aria-hidden>
+              <path strokeLinecap="round" strokeLinejoin="round" d={name
+                ? "M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
+                : "M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"} />
             </svg>
-          </motion.div>
-          <div>
-            <p className="text-sm font-semibold text-foreground">{selectedFile.name}</p>
-            <p className="text-xs text-muted-foreground mt-1">{formatSize(selectedFile.size)} · PDF</p>
-          </div>
-          <p className="text-xs text-muted-foreground font-medium">Click or drag to replace</p>
-        </div>
-      ) : (
-        <div className="flex flex-col items-center gap-3">
-          <motion.div
-            animate={{ y: dragActive ? 0 : [0, -6, 0] }}
-            transition={dragActive ? {} : { repeat: Infinity, duration: 3.5, ease: "easeInOut" }}
-            className={`w-16 h-16 rounded-xl flex items-center justify-center transition-colors duration-300 ${
-              dragActive ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
-            }`}
-          >
-            <svg className="w-8 h-8"
-              fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-                d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-            </svg>
-          </motion.div>
-          <div>
-            <p className="text-sm font-medium text-foreground">
-              Drop your resume here or{" "}
-              <span className="font-semibold underline">browse</span>
-            </p>
-            <p className="text-xs text-muted-foreground mt-1">PDF only · Max 10MB</p>
-          </div>
-        </div>
-      )}
-    </motion.div>
+          </span>
+          {name ? (
+            <span>
+              <span className="block text-sm font-semibold text-foreground break-all">{name}</span>
+              <span id="resume-help" className="block text-xs text-muted-foreground mt-1">
+                {note} · click or drop to replace
+              </span>
+            </span>
+          ) : (
+            <span>
+              <span className="block text-sm font-medium text-foreground">
+                Drop your résumé here or <span className="font-semibold underline">browse</span>
+              </span>
+              <span id="resume-help" className="block text-xs text-muted-foreground mt-1">PDF, up to {MAX_MB} MB</span>
+            </span>
+          )}
+        </span>
+      </label>
+      {problem && <p role="alert" className="text-xs text-destructive mt-2">{problem}</p>}
+    </div>
   );
 }

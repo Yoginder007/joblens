@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import type { EligibleJob } from "@/lib/api";
 import ScoreRing from "./ScoreRing";
 import CompanyAvatar from "./CompanyAvatar";
+import { EASE } from "@/lib/motion";
 
 interface JobCardProps {
   job: EligibleJob;
@@ -94,7 +95,7 @@ export default function JobCard({ job, rank }: JobCardProps) {
             <motion.div
               initial={{ width: 0 }}
               animate={{ width: `${(matchedSkills.length / totalSkillsCount) * 100}%` }}
-              transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.9, ease: EASE }}
               className="h-full rounded-full bg-foreground"
             />
           </div>

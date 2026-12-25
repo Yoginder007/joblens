@@ -5,23 +5,17 @@ import { AnimatePresence, motion } from "framer-motion";
 import ResumeUploader from "./ResumeUploader";
 import FilterPanel from "./FilterPanel";
 import { Button } from "@/components/ui/button";
+import { initials } from "@/lib/ui";
 import type { SearchFilters } from "@/lib/api";
+import type { MatchFlow } from "@/lib/useMatchFlow";
+import { EASE } from "@/lib/motion";
 
-const EASE = [0.16, 1, 0.3, 1] as const;
+const LABEL = "block text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-2";
 
 interface MatchWizardProps {
-  authed: boolean;
-  acctName?: string;
-  acctEmail?: string;
-  email: string;
-  setEmail: (v: string) => void;
-  fullName: string;
-  setFullName: (v: string) => void;
-  file: File | null;
-  setFile: (f: File | null) => void;
-  isSubmitting: boolean;
-  onFiltersChange: (f: SearchFilters) => void;
-  onSubmit: () => void;
+  flow: MatchFlow;
+  /** A returning guest says "that's not me". */
+  onForget: () => void;
 }
 
 const STEPS = [
@@ -35,29 +29,31 @@ const STEPS = [
  * FilterPanel state survives back/forward navigation; only the active step is
  * displayed and animated in.
  */
-export default function MatchWizard({
-  authed, acctName, acctEmail,
-  email, setEmail, fullName, setFullName,
-  file, setFile, isSubmitting, onFiltersChange, onSubmit,
-}: MatchWizardProps) {
-  const [step, setStep] = useState(0);
+export default function MatchWizard({ flow, onForget }: MatchWizardProps) {
+  const { account, email, fullName, file, savedResume, setFilters } = flow;
   // FilterPanel is the heavy subtree (portal grid + dropdowns + data fetches).
   // Mounting it lazily keeps the tab-switch render cheap; once mounted it
   // stays mounted so selections survive back/forward navigation.
-  const [prefsMounted, setPrefsMounted] = useState(false);
+  const [prefsMounted, setPrefsMounted] = useState(flow.step >= 1);
   const goStep = (i: number) => {
     if (i >= 1) setPrefsMounted(true);
-    setStep(i);
+    flow.setStep(i);
   };
   // Mirror of the latest filters, for the step-3 summary chips.
   const [summary, setSummary] = useState<SearchFilters>({});
 
   const handleFilters = useCallback((f: SearchFilters) => {
     setSummary(f);
-    onFiltersChange(f);
-  }, [onFiltersChange]);
+    setFilters(f);
+  }, [setFilters]);
 
-  const profileOk = !!file && (authed || (email.trim().length > 3 && fullName.trim().length > 0));
+  const resumeName = file?.name ?? savedResume?.file_name;
+  const missing = !account && !fullName.trim() ? "Add your name to continue."
+    : !account && !/^\S+@\S+\.\S+$/.test(email.trim()) ? "Add a valid email address to continue."
+    : !resumeName ? "Upload your résumé (PDF) to continue."
+    : null;
+  const profileOk = !missing;
+  const step = profileOk ? flow.step : 0;
 
   const summaryChips: string[] = [
     summary.match_mode === "direct" ? "Direct Filter" : "Smart Match",
@@ -135,14 +131,14 @@ export default function MatchWizard({
 
       {/* ── Step 1: Profile ── */}
       <WizardStep active={step === 0}>
-        {authed ? (
+        {account ? (
           <div className="flex items-center gap-3 mb-6 px-4 py-3 rounded-xl bg-muted/50 border border-border">
             <div className="w-9 h-9 rounded-lg bg-foreground flex items-center justify-center text-[11px] font-bold text-background shrink-0">
-              {(acctName || acctEmail || "?").slice(0, 2).toUpperCase()}
+              {initials(account.fullName || account.email)}
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-foreground truncate">{acctName || "Signed in"}</p>
-              <p className="text-xs text-muted-foreground truncate">{acctEmail}</p>
+              <p className="text-sm font-semibold text-foreground truncate">{account.fullName || "Signed in"}</p>
+              <p className="text-xs text-muted-foreground truncate">{account.email}</p>
             </div>
             <span className="ml-auto text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md bg-secondary text-secondary-foreground">
               Signed in
@@ -150,21 +146,29 @@ export default function MatchWizard({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
-            <div>
-              <FieldLabel>Full Name</FieldLabel>
-              <input type="text" value={fullName} onChange={(e) => setFullName(e.target.value)}
-                placeholder="Yoginder Kumar" className="input-glass" />
-            </div>
-            <div>
-              <FieldLabel>Email</FieldLabel>
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com" className="input-glass" />
-            </div>
+            <label>
+              <span className={LABEL}>Full name</span>
+              <input type="text" value={fullName} onChange={(e) => flow.setFullName(e.target.value)}
+                name="name" autoComplete="name" maxLength={255} placeholder="Your full name" className="input-glass" />
+            </label>
+            <label>
+              <span className={LABEL}>Email</span>
+              <input type="email" value={email} onChange={(e) => flow.setEmail(e.target.value)}
+                name="email" autoComplete="email" maxLength={255} placeholder="you@example.com" className="input-glass" />
+            </label>
+            {flow.knownGuest && (
+              <p className="sm:col-span-2 text-xs text-muted-foreground">
+                Remembered from your last visit.{" "}
+                <button type="button" onClick={onForget} className="py-1 font-semibold text-foreground hover:underline">
+                  Not you? Start fresh
+                </button>
+              </p>
+            )}
           </div>
         )}
 
-        <FieldLabel>Resume</FieldLabel>
-        <ResumeUploader onFileSelected={setFile} disabled={isSubmitting} />
+        <p className={LABEL}>Résumé</p>
+        <ResumeUploader file={file} saved={savedResume} onChange={flow.setFile} />
 
         <div className="flex justify-end mt-8">
           <Button disabled={!profileOk} onClick={() => goStep(1)}>
@@ -174,16 +178,12 @@ export default function MatchWizard({
             </svg>
           </Button>
         </div>
-        {!profileOk && (
-          <p className="text-right text-[11px] text-muted-foreground mt-2">
-            {file ? "Add your name and email to continue." : "Upload your résumé (PDF) to continue."}
-          </p>
-        )}
+        {missing && <p className="text-right text-xs text-muted-foreground mt-2">{missing}</p>}
       </WizardStep>
 
       {/* ── Step 2: Preferences ── */}
       <WizardStep active={step === 1}>
-        {prefsMounted && <FilterPanel onFiltersChange={handleFilters} disabled={isSubmitting} />}
+        {prefsMounted && <FilterPanel onFiltersChange={handleFilters} />}
         <div className="flex justify-between mt-8">
           <Button variant="outline" onClick={() => goStep(0)}>
             <svg className="w-3.5 h-3.5 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
@@ -205,7 +205,7 @@ export default function MatchWizard({
         <div className="space-y-4 mb-8">
           <SummaryRow label="Candidate">
             <span className="text-sm text-foreground font-medium">
-              {authed ? (acctName || acctEmail) : `${fullName} · ${email}`}
+              {account ? account.fullName || account.email : `${fullName} · ${email}`}
             </span>
           </SummaryRow>
           <SummaryRow label="Résumé">
@@ -213,13 +213,13 @@ export default function MatchWizard({
               <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
-              {file?.name || "—"}
+              {resumeName}
             </span>
           </SummaryRow>
           <SummaryRow label="Search setup">
             <div className="flex flex-wrap gap-1.5">
-              {summaryChips.map((c) => (
-                <span key={c} className="px-2.5 py-1 rounded-md text-xs font-medium bg-secondary text-secondary-foreground capitalize">
+              {summaryChips.map((c, i) => (
+                <span key={i} className="px-2.5 py-1 rounded-md text-xs font-medium bg-secondary text-secondary-foreground capitalize">
                   {c}
                 </span>
               ))}
@@ -237,20 +237,8 @@ export default function MatchWizard({
             </svg>
             Back
           </Button>
-          <Button
-            onClick={onSubmit}
-            disabled={isSubmitting || !profileOk}
-            className="flex-1 font-semibold"
-          >
-            {isSubmitting ? (
-              <span className="flex items-center justify-center gap-2">
-                <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                </svg>
-                Processing…
-              </span>
-            ) : "Find Matching Jobs"}
+          <Button onClick={flow.run} disabled={!profileOk} className="flex-1 font-semibold">
+            Find Matching Jobs
           </Button>
         </div>
       </WizardStep>
@@ -269,14 +257,6 @@ function WizardStep({ active, children }: { active: boolean; children: React.Rea
     >
       {children}
     </motion.div>
-  );
-}
-
-function FieldLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <label className="block text-[10px] font-semibold text-muted-foreground uppercase tracking-widest mb-2">
-      {children}
-    </label>
   );
 }
 

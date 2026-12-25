@@ -10,6 +10,7 @@ import { jobDateLabel } from "@/lib/ui";
 import CompanyAvatar from "./CompanyAvatar";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { EASE } from "@/lib/motion";
 
 const PAGE_SIZE = 10;
 
@@ -20,11 +21,11 @@ const PAGE_SIZE = 10;
 const flipVariants = {
   enter: (d: number) => ({
     rotateY: d * 6, opacity: 0, x: d * 24,
-    transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] as const },
+    transition: { duration: 0.3, ease: EASE },
   }),
   center: {
     rotateY: 0, opacity: 1, x: 0,
-    transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] as const },
+    transition: { duration: 0.3, ease: EASE },
   },
   exit: (d: number) => ({
     rotateY: d * -6, opacity: 0, x: d * -24,
@@ -257,7 +258,7 @@ export default function RecentJobsPanel() {
                     initial={{ opacity: 0, y: 14 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -10, transition: { duration: 0.15 } }}
-                    transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+                    transition={{ duration: 0.25, ease: EASE }}
                   >
                     <JobDetailBody job={selected} />
                   </motion.div>

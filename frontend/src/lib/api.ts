@@ -1,19 +1,49 @@
-/* ─────────────────────────────────────────────────────────────────────────────
- * API Service Layer — all communication with the FastAPI backend (v2).
- *
- * Auth model: POST /api/candidates returns a one-time bearer token; résumé,
- * match, and subscription endpoints require `Authorization: Bearer <token>`.
- * ───────────────────────────────────────────────────────────────────────────── */
+/* All calls to the backend. API.md describes the endpoints; those marked with a
+ * lock there take the token of the current login (lib/session.ts). */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-function authHeaders(token: string): Record<string, string> {
-  return { Authorization: `Bearer ${token}` };
+/** A refused request, in words that can be shown to the person. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
-async function parseError(res: Response, fallback: string): Promise<never> {
-  const err = await res.json().catch(() => ({}));
-  throw new Error((err as { detail?: string }).detail || `${fallback} (${res.status})`);
+async function refusal(res: Response): Promise<ApiError> {
+  const detail = (await res.json().catch(() => null))?.detail;
+  // Refused fields come as a list: [{ loc: ["body", "email"], msg: "…" }]
+  const message = Array.isArray(detail)
+    ? detail.map((d: { loc: string[]; msg: string }) => `${d.loc.at(-1)}: ${d.msg}`).join(". ")
+    : detail;
+  return new ApiError(message || `The server answered with an error (${res.status}).`, res.status);
+}
+
+interface CallOptions {
+  method?: "GET" | "POST" | "DELETE";
+  token?: string;
+  json?: unknown;
+  form?: FormData;
+  /** Lets the person cancel. */
+  signal?: AbortSignal;
+}
+
+/** One call that needs a login or changes something. Public lists use publicGet. */
+async function call<T>(path: string, { method, token, json, form, signal }: CallOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (json !== undefined) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, {
+      method, headers, signal, body: json !== undefined ? JSON.stringify(json) : form,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new Error("Can't reach the server. Please check your connection and try again.");
+  }
+  if (!res.ok) throw await refusal(res);
+  return res.status === 204 ? (undefined as T) : res.json();
 }
 
 /* ── Client-side GET cache + in-flight dedupe ──────────────────────────────────
@@ -65,71 +95,44 @@ async function cachedGet<T>(key: string, ttlMs: number, fetcher: () => Promise<T
  * deliberately do NOT retry (they run after the app is interactive). */
 const _RETRYABLE_STATUS = new Set([502, 503, 504]);
 
-async function publicFetch(url: string, retryForMs = 90_000): Promise<Response> {
+async function publicGet<T>(path: string, retryForMs = 90_000): Promise<T> {
   const deadline = Date.now() + retryForMs;
   let delay = 1_500;
   for (;;) {
     let res: Response | null = null;
     try {
-      res = await fetch(url);
+      res = await fetch(API_BASE + path);
     } catch {
       res = null; // network error — offline or cold start
     }
-    if (res && !_RETRYABLE_STATUS.has(res.status)) return res;
+    if (res?.ok) return res.json();
+    if (res && !_RETRYABLE_STATUS.has(res.status)) throw await refusal(res);
     if (Date.now() + delay >= deadline) {
-      if (res) return res;
       throw new Error("Server unreachable — it may still be waking up. Please retry in a moment.");
     }
-    await new Promise((r) => setTimeout(r, delay));
+    await sleep(delay);
     delay = Math.min(delay * 1.7, 8_000);
   }
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-export interface Candidate {
+/** A person who has just signed up, logged in or started a guest visit. */
+export interface NewLogin {
   id: string;
   email: string;
   full_name: string;
   created_at: string;
-}
-
-export interface CandidateCreated extends Candidate {
   access_token: string;
 }
 
-export interface ResumeUpload {
+export interface Resume {
   id: string;
-  candidate_id: string;
-  file_name: string;
-  status: string;
-  created_at: string;
-}
-
-export interface ResumeDetail {
-  id: string;
-  candidate_id: string;
   file_name: string;
   status: "pending" | "processing" | "embedding" | "ready" | "failed";
-  parsed_data: {
-    full_name?: string;
-    current_title?: string;
-    total_years_experience?: number;
-    technical_skills?: Array<{ category?: string; skills: string[] } | string>;
-  } | null;
+  /** Why it failed, written for the person. */
   error?: string | null;
   created_at: string;
-  updated_at: string;
-}
-
-export interface JobBoard {
-  id: string;
-  name: string;
-  label: string;
-  logo_url: string | null;
-  category: string;
-  is_premium: boolean;
-  is_active: boolean;
 }
 
 export interface MatchedSkill {
@@ -164,28 +167,6 @@ export interface EligibleJobsResponse {
   candidate_experience_years: number;
   total_eligible: number;
   eligible_jobs: EligibleJob[];
-}
-
-export interface JobMatchResult {
-  job: RecentJob;
-  match_score: number;
-  hard_filter_passed: boolean;
-  semantic_similarity: number | null;
-  skill_match_percentage: number | null;
-  matched_skills: MatchedSkill[];
-  reasoning: string;
-}
-
-export interface CompanyMatchGroup {
-  company_name: string;
-  jobs: JobMatchResult[];
-}
-
-export interface MatchesResponse {
-  resume_id: string;
-  total_matches: number;
-  companies: CompanyMatchGroup[];
-  matches: JobMatchResult[];
 }
 
 export interface SearchFilters {
@@ -289,133 +270,101 @@ export interface SubscriptionCreate {
   destination?: string;
 }
 
-// ── Candidates ─────────────────────────────────────────────────────────────
+// ── People ───────────────────────────────────────────────────────────────────
 
-export async function createCandidate(
-  email: string,
-  fullName: string
-): Promise<CandidateCreated> {
-  const res = await fetch(`${API_BASE}/api/candidates`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, full_name: fullName }),
+/** Start a visit without a password. */
+export function startGuestVisit(email: string, fullName: string): Promise<NewLogin> {
+  return call("/api/candidates", { method: "POST", json: { email, full_name: fullName } });
+}
+
+/** Create an account. With the token of a guest visit, its résumé and alerts move along. */
+export function signup(email: string, fullName: string, password: string, guestToken?: string): Promise<NewLogin> {
+  return call("/api/auth/signup", {
+    method: "POST", token: guestToken, json: { email, full_name: fullName, password },
   });
-  if (!res.ok) await parseError(res, "Failed to create candidate");
-  return res.json();
 }
 
-// ── Account auth (email + password) ──────────────────────────────────────────
-
-export async function signup(
-  email: string,
-  fullName: string,
-  password: string
-): Promise<CandidateCreated> {
-  const res = await fetch(`${API_BASE}/api/auth/signup`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, full_name: fullName, password }),
-  });
-  if (!res.ok) await parseError(res, "Sign up failed");
-  return res.json();
+export function login(email: string, password: string): Promise<NewLogin> {
+  return call("/api/auth/login", { method: "POST", json: { email, password } });
 }
 
-export async function login(email: string, password: string): Promise<CandidateCreated> {
-  const res = await fetch(`${API_BASE}/api/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  if (!res.ok) await parseError(res, "Login failed");
-  return res.json();
+export function logout(token: string): Promise<void> {
+  return call("/api/auth/logout", { method: "POST", token });
 }
 
-// ── Résumés (authenticated) ──────────────────────────────────────────────────
+// ── Résumés ──────────────────────────────────────────────────────────────────
 
-export async function uploadResume(token: string, file: File): Promise<ResumeUpload> {
-  const formData = new FormData();
-  formData.append("file", file);
-  const res = await fetch(`${API_BASE}/api/resumes/upload`, {
-    method: "POST",
-    headers: authHeaders(token), // do NOT set Content-Type — browser adds the multipart boundary
-    body: formData,
-  });
-  if (!res.ok) await parseError(res, "Failed to upload resume");
-  return res.json();
+export function uploadResume(token: string, file: File, signal?: AbortSignal): Promise<Resume> {
+  const form = new FormData();
+  form.append("file", file);
+  return call("/api/resumes/upload", { method: "POST", token, form, signal });
 }
 
-export async function getResumeStatus(token: string, resumeId: string): Promise<ResumeDetail> {
-  const res = await fetch(`${API_BASE}/api/resumes/${resumeId}`, { headers: authHeaders(token) });
-  if (!res.ok) await parseError(res, "Failed to get resume status");
-  return res.json();
+/** The person's résumés, newest first. */
+export function listResumes(token: string): Promise<Resume[]> {
+  return call("/api/resumes", { token });
 }
 
-export async function pollResumeUntilReady(
+/** Follow a new résumé until it has been read. */
+export async function waitForResume(
   token: string,
   resumeId: string,
-  onProgress?: (status: string) => void,
-  // Matches the backend's ~3 min processing window (slow LLM parses on the
-  // free tier must not be reported as failures at 40s).
-  maxAttempts = 180
-): Promise<ResumeDetail> {
-  for (let i = 0; i < maxAttempts; i++) {
-    const detail = await getResumeStatus(token, resumeId);
-    onProgress?.(detail.status);
-    if (detail.status === "ready") return detail;
-    if (detail.status === "failed") throw new Error("Resume processing failed");
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  throw new Error("Timeout waiting for resume processing");
-}
+  onStatus: (status: Resume["status"]) => void,
+  signal?: AbortSignal
+): Promise<Resume> {
+  const giveUpAt = Date.now() + 300_000;
+  // One open connection where possible. The questions below fetch the outcome,
+  // and take over if the connection breaks.
+  await followStream(token, resumeId, onStatus, signal).catch(() => {});
 
-/**
- * Stream résumé status via Server-Sent Events (one connection instead of N
- * polls). The token rides as a query param because EventSource can't set
- * headers. Any stream error falls back to {@link pollResumeUntilReady}.
- */
-export function streamResumeUntilReady(
-  token: string,
-  resumeId: string,
-  onProgress?: (status: string) => void
-): Promise<ResumeDetail> {
-  return new Promise((resolve, reject) => {
-    if (typeof EventSource === "undefined") {
-      pollResumeUntilReady(token, resumeId, onProgress).then(resolve, reject);
-      return;
+  for (let failures = 0; Date.now() < giveUpAt; await sleep(1_500)) {
+    try {
+      const resume = await call<Resume>(`/api/resumes/${resumeId}`, { token, signal });
+      failures = 0;
+      onStatus(resume.status);
+      if (resume.status === "ready") return resume;
+      if (resume.status === "failed") throw new ApiError(resume.error || "We couldn't read this résumé.", 422);
+    } catch (e) {
+      // A short hiccup is no reason to give up, a clear "no" is.
+      if (signal?.aborted || (e instanceof ApiError && e.status < 500) || ++failures > 3) throw e;
     }
-    const url = `${API_BASE}/api/resumes/${resumeId}/stream?token=${encodeURIComponent(token)}`;
-    const es = new EventSource(url);
-    let settled = false;
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      es.close();
-      fn();
-    };
-
-    es.onmessage = (e) => {
-      let status: string;
-      try {
-        status = (JSON.parse(e.data) as { status: string }).status;
-      } catch {
-        return;
-      }
-      onProgress?.(status);
-      if (status === "ready") finish(() => getResumeStatus(token, resumeId).then(resolve, reject));
-      else if (status === "failed") finish(() => reject(new Error("Resume processing failed")));
-    };
-
-    // Stream unsupported/blocked or closed early → fall back to polling.
-    es.onerror = () => finish(() => pollResumeUntilReady(token, resumeId, onProgress).then(resolve, reject));
-  });
+  }
+  throw new Error("Reading your résumé takes longer than usual. It goes on without you: come back in a few minutes.");
 }
 
-// ── Matching (authenticated) ─────────────────────────────────────────────────
-
-export async function getEligibleJobs(
+async function followStream(
   token: string,
   resumeId: string,
-  filters: SearchFilters
+  onStatus: (status: Resume["status"]) => void,
+  signal?: AbortSignal
+) {
+  // Not EventSource: it can't send headers, and a token in the address ends up in logs.
+  const res = await fetch(`${API_BASE}/api/resumes/${resumeId}/stream`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  if (!res.ok || !res.body) return;
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let buffer = ""; ; ) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const events = (buffer + value).split("\n\n");
+    buffer = events.pop() ?? "";
+    for (const event of events) onStatus(JSON.parse(event.replace(/^data: /, "")).status);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+// ── Matching ─────────────────────────────────────────────────────────────────
+
+export function getEligibleJobs(
+  token: string,
+  resumeId: string,
+  filters: SearchFilters,
+  signal?: AbortSignal
 ): Promise<EligibleJobsResponse> {
   const params = new URLSearchParams({ resume_id: resumeId });
   if (filters.location) params.set("location", filters.location);
@@ -429,35 +378,10 @@ export async function getEligibleJobs(
   if (filters.sources?.length) params.set("sources", filters.sources.join(","));
   if (filters.match_mode) params.set("match_mode", filters.match_mode);
 
-  const res = await fetch(`${API_BASE}/api/jobs/eligible?${params}`, { headers: authHeaders(token) });
-  if (!res.ok) await parseError(res, "Failed to get eligible jobs");
-  return res.json();
-}
-
-export async function getJobMatches(
-  token: string,
-  resumeId: string,
-  opts: { min_score?: number; limit?: number } = {}
-): Promise<MatchesResponse> {
-  const params = new URLSearchParams({
-    resume_id: resumeId,
-    min_score: String(opts.min_score ?? 0),
-    limit: String(opts.limit ?? 50),
-  });
-  const res = await fetch(`${API_BASE}/api/jobs/matches?${params}`, { headers: authHeaders(token) });
-  if (!res.ok) await parseError(res, "Failed to get matches");
-  return res.json();
+  return call(`/api/jobs/eligible?${params}`, { token, signal });
 }
 
 // ── Browse (public) ──────────────────────────────────────────────────────────
-
-export async function getBoards(): Promise<JobBoard[]> {
-  return cachedGet("boards", 300_000, async () => {
-    const res = await publicFetch(`${API_BASE}/api/boards`);
-    if (!res.ok) throw new Error(`Failed to fetch boards (${res.status})`);
-    return res.json();
-  });
-}
 
 export interface Portal {
   company: string;
@@ -467,12 +391,8 @@ export interface Portal {
   group: "india" | "global" | "aggregator";
 }
 
-export async function getPortals(): Promise<Portal[]> {
-  return cachedGet("portals", 300_000, async () => {
-    const res = await publicFetch(`${API_BASE}/api/portals`);
-    if (!res.ok) throw new Error(`Failed to fetch portals (${res.status})`);
-    return res.json();
-  });
+export function getPortals(): Promise<Portal[]> {
+  return cachedGet("portals", 300_000, () => publicGet("/api/portals"));
 }
 
 export interface FilterOptions {
@@ -487,17 +407,13 @@ export interface FilterOptions {
   roles: string[];
 }
 
-export async function getFilterOptions(): Promise<FilterOptions> {
+export function getFilterOptions(): Promise<FilterOptions> {
   // The catalogue changes only when ingestion runs, and both the match and
   // browse filter UIs request it — cache it for several minutes and share it.
-  return cachedGet("filter-options", 300_000, async () => {
-    const res = await publicFetch(`${API_BASE}/api/jobs/options`);
-    if (!res.ok) throw new Error(`Failed to fetch filter options (${res.status})`);
-    return res.json();
-  });
+  return cachedGet("filter-options", 300_000, () => publicGet("/api/jobs/options"));
 }
 
-export async function searchJobs(filters: SearchV2Filters): Promise<SearchV2Response> {
+export function searchJobs(filters: SearchV2Filters): Promise<SearchV2Response> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
     if (value !== undefined && value !== null && value !== "") {
@@ -506,39 +422,19 @@ export async function searchJobs(filters: SearchV2Filters): Promise<SearchV2Resp
   }
   // Short TTL: results stay fresh but identical queries within a browsing
   // session (esp. paging back/forth and re-entering the Browse tab) are instant.
-  return cachedGet(`search:${params}`, 60_000, async () => {
-    const res = await publicFetch(`${API_BASE}/api/jobs/search?${params}`);
-    if (!res.ok) await parseError(res, "Failed to search jobs");
-    return res.json();
-  });
+  return cachedGet(`search:${params}`, 60_000, () => publicGet(`/api/jobs/search?${params}`));
 }
 
-// ── Subscriptions / Job Alerts (authenticated) ───────────────────────────────
+// ── Alerts ───────────────────────────────────────────────────────────────────
 
-export async function createSubscription(
-  token: string,
-  payload: SubscriptionCreate
-): Promise<Subscription> {
-  const res = await fetch(`${API_BASE}/api/subscriptions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...authHeaders(token) },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) await parseError(res, "Failed to create alert");
-  return res.json();
+export function createSubscription(token: string, payload: SubscriptionCreate): Promise<Subscription> {
+  return call("/api/subscriptions", { method: "POST", token, json: payload });
 }
 
-export async function listSubscriptions(token: string): Promise<Subscription[]> {
-  const res = await fetch(`${API_BASE}/api/subscriptions`, { headers: authHeaders(token) });
-  if (!res.ok) await parseError(res, "Failed to load alerts");
-  return res.json();
+export function listSubscriptions(token: string): Promise<Subscription[]> {
+  return call("/api/subscriptions", { token });
 }
 
-export async function deleteSubscription(token: string, id: string): Promise<Subscription> {
-  const res = await fetch(`${API_BASE}/api/subscriptions/${id}`, {
-    method: "DELETE",
-    headers: authHeaders(token),
-  });
-  if (!res.ok) await parseError(res, "Failed to delete alert");
-  return res.json();
+export function deleteSubscription(token: string, id: string): Promise<Subscription> {
+  return call(`/api/subscriptions/${id}`, { method: "DELETE", token });
 }

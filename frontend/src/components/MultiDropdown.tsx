@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { DropdownOption } from "./Dropdown";
+import { EASE } from "@/lib/motion";
 
 interface MultiDropdownProps {
   values: string[];
@@ -139,7 +140,7 @@ export default function MultiDropdown({
             initial={{ opacity: 0, y: -8, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.98 }}
-            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.18, ease: EASE }}
             className="absolute z-40 mt-2 w-full max-h-60 overflow-y-auto glass-popover rounded-xl p-1.5 origin-top"
           >
             {filtered.length === 0 && (

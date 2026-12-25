@@ -1,86 +1,57 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { Menu } from "@base-ui/react/menu";
+import { initials } from "@/lib/ui";
+import type { Session } from "@/lib/session";
 
 interface UserMenuProps {
-  authed: boolean;
-  email?: string;
-  fullName?: string;
+  /** The signed-in account, or null for a guest. */
+  account: Session | null;
   onLogin: () => void;
   onSignup: () => void;
   onSignOut: () => void;
 }
 
-function initials(name?: string, email?: string): string {
-  const src = (name || email || "?").trim();
-  const parts = src.split(/\s+/);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return src.slice(0, 2).toUpperCase();
-}
-
-/**
- * Header account control. Signed out → "Log in" / "Sign up" buttons.
- * Signed in → animated avatar that opens a dropdown (email + sign out).
- */
-export default function UserMenu({ authed, email, fullName, onLogin, onSignup, onSignOut }: UserMenuProps) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
-
-  if (!authed) {
+/** Log-in buttons, or the account's menu. */
+export default function UserMenu({ account, onLogin, onSignup, onSignOut }: UserMenuProps) {
+  if (!account) {
     return (
-      <div className="flex items-center gap-2">
-        <button onClick={onLogin}
-          className="px-3 py-2 rounded-xl text-xs font-semibold text-fg/70 hover:text-fg transition-colors">
+      <div className="flex items-center gap-1 sm:gap-2 whitespace-nowrap">
+        <button type="button" onClick={onLogin}
+          className="px-3 py-2 rounded-xl text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors">
           Log in
         </button>
-        <motion.button whileHover={{ scale: 1.04 }} whileTap={{ scale: 0.96 }} onClick={onSignup}
-          className="px-4 py-2 rounded-xl text-xs font-bold on-accent bg-accent">
+        <button type="button" onClick={onSignup}
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-primary text-primary-foreground hover:bg-primary/90 transition-colors">
           Sign up
-        </motion.button>
+        </button>
       </div>
     );
   }
 
   return (
-    <div ref={ref} className="relative">
-      <motion.button whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}
-        onClick={() => setOpen((o) => !o)} aria-label="Account menu"
-        className="w-9 h-9 rounded-xl bg-accent flex items-center justify-center text-[11px] font-bold on-accent">
-        {initials(fullName, email)}
-      </motion.button>
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: -8, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -8, scale: 0.96 }}
-            transition={{ type: "spring", stiffness: 420, damping: 30 }}
-            className="absolute right-0 mt-2 w-56 glass-popover rounded-2xl p-2 origin-top-right z-50"
-          >
-            <div className="px-3 py-2.5 border-b border-fg/10 mb-1">
-              <p className="text-xs font-semibold text-fg truncate">{fullName || "Your account"}</p>
-              <p className="text-[11px] text-fg/50 truncate">{email}</p>
+    <Menu.Root>
+      <Menu.Trigger aria-label="Account menu"
+        className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-[11px] font-bold text-primary-foreground">
+        {initials(account.fullName || account.email)}
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner align="end" sideOffset={8} className="z-50 outline-none">
+          <Menu.Popup className="w-60 glass-popover rounded-2xl p-2 outline-none origin-[var(--transform-origin)] transition duration-150 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0">
+            <div className="px-3 py-2.5 border-b border-border mb-1">
+              <p className="text-xs font-semibold text-foreground truncate">{account.fullName || "Your account"}</p>
+              <p className="text-[11px] text-muted-foreground truncate">{account.email}</p>
             </div>
-            <button onClick={() => { setOpen(false); onSignOut(); }}
-              className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-fg/70 hover:bg-fg/[0.06] hover:text-destructive transition-colors">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <Menu.Item onClick={onSignOut}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-foreground cursor-pointer outline-none data-highlighted:bg-muted">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
               </svg>
               Sign out
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }

@@ -1,51 +1,94 @@
-/* ─────────────────────────────────────────────────────────────────────────────
- * Client-side session: persists the candidate's one-time access token so
- * authenticated calls (résumé, matches, alerts) survive page reloads.
+/* The current login: an account, or a guest visit without a password. It is kept
+ * in localStorage, so it survives a reload and is shared between tabs.
  *
- * Note: the bearer token lives in localStorage for simplicity. That carries the
- * usual XSS caveat — acceptable for this app; revisit if/when auth hardens.
- * ───────────────────────────────────────────────────────────────────────────── */
+ * A script injected into the page could read the token. The content policy in
+ * next.config.ts limits where such a script could send it, and a login ends
+ * after 30 days or when the person signs out. */
+import { useSyncExternalStore } from "react";
+import { logout, type NewLogin } from "@/lib/api";
 
-const KEY = "jobmatch.session";
+const KEY = "jobmatch.session"; // the project's old name; a new one would sign everybody out
 
 export interface Session {
   token: string;
   candidateId: string;
-  email?: string;
-  fullName?: string;
+  email: string;
+  fullName: string;
+  /** The résumé read last, to go on with it later. */
   resumeId?: string;
-  /** true when the session came from a real account (signup/login), not guest. */
-  account?: boolean;
+  /** False for a guest visit. */
+  account: boolean;
 }
 
+let stored: string | null = null;
+let session: Session | null = null;
+let memory: string | null = null; // used when the browser blocks storage
+const listeners = new Set<() => void>();
+
 export function getSession(): Session | null {
-  if (typeof window === "undefined") return null;
+  let now = memory;
   try {
-    const raw = window.localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as Session) : null;
+    now ??= window.localStorage.getItem(KEY);
+  } catch {}
+  if (now !== stored) {
+    stored = now;
+    // React needs the same object for as long as nothing has changed.
+    session = now ? parse(now) : null;
+  }
+  return session;
+}
+
+function parse(text: string): Session | null {
+  try {
+    return JSON.parse(text);
   } catch {
     return null;
   }
 }
 
-export function setSession(session: Session): void {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(KEY, JSON.stringify(session));
+export function setSession(next: Session | null): void {
+  const text = next && JSON.stringify(next);
+  memory = null;
+  try {
+    if (text) window.localStorage.setItem(KEY, text);
+    else window.localStorage.removeItem(KEY);
+  } catch {
+    memory = text;
+  }
+  listeners.forEach((listener) => listener());
 }
 
-export function patchSession(partial: Partial<Session>): Session | null {
-  const current = getSession();
-  if (!current) return null;
-  const next = { ...current, ...partial };
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  window.addEventListener("storage", listener); // signed in or out in another tab
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+
+export function useSession(): Session | null {
+  return useSyncExternalStore(subscribe, getSession, () => null);
+}
+
+/** Keep a login the server has just given out. */
+export function saveLogin(login: NewLogin, account: boolean): Session {
+  const before = getSession();
+  const next: Session = {
+    token: login.access_token,
+    candidateId: login.id,
+    email: login.email,
+    fullName: login.full_name,
+    account,
+    resumeId: before?.candidateId === login.id ? before.resumeId : undefined,
+  };
   setSession(next);
   return next;
 }
 
-export function clearSession(): void {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(KEY);
-}
-
-export function getToken(): string | null {
-  return getSession()?.token ?? null;
+export function signOut(): void {
+  const token = getSession()?.token;
+  setSession(null);
+  // Offline it stays valid on the server, but nobody has it any more.
+  if (token) logout(token).catch(() => {});
 }
