@@ -91,6 +91,7 @@ class JobSearchResponse(BaseModel):
 
 class PlaceOption(BaseModel):
     name: str
+    also: tuple[str, ...]  # other names of this city, for the search field
     jobs: int
 
 

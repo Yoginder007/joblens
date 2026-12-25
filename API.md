@@ -149,8 +149,8 @@ each choice as if that filter were still empty.
 One job with its full description, also when it is closed (`is_active: false`).
 
 ### `GET /api/jobs/options`
-What there is to choose from among the open jobs: `total`, `places` (`{ name, jobs }`,
-most jobs first), `companies`, `keywords`, `sources`, `roles`, `work_models`, `job_types`.
+What there is to choose from among the open jobs: `total`, `places` (`{ name, also, jobs }`,
+most jobs first; `also` holds older names of a city), `companies`, `keywords`, `sources`, `roles`, `work_models`, `job_types`.
 
 ### `GET /api/portals`
 The sources: `{ company, careers_url, group, jobs, live }`. `group` is `india`, `global`

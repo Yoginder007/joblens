@@ -8,6 +8,7 @@ from app.domains.jobs.filters import JobFilters, JobSearch
 from app.domains.jobs.models import Job
 from app.domains.jobs.repository import JobRepository
 from app.domains.jobs.schemas import JobDetail, JobSearchResponse, PlaceOption, SearchOptions
+from app.services.places import other_names
 from app.services.roles import taxonomy_order
 
 # Every visitor asks for the options, but they only change with a refresh. In case
@@ -53,7 +54,10 @@ class JobService:
         skills = [skill for skill, jobs in self.repo.count_skills().most_common(_MOST_KEYWORDS) if jobs > 1]
         return SearchOptions(
             total=total,
-            places=[PlaceOption(name=place, jobs=jobs) for place, jobs in self.repo.count_by_place().items()],
+            places=[
+                PlaceOption(name=place, also=other_names(place), jobs=jobs)
+                for place, jobs in self.repo.count_by_place().items()
+            ],
             companies=sorted(self.repo.count_by_company(), key=str.lower),
             keywords=skills,
             sources=sorted(counts.sources, key=str.lower),

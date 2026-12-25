@@ -72,6 +72,11 @@ _CITY = _any_of(_CITY_OF)
 _COUNTRY = _any_of(_INDIA_OR_STATE)
 
 
+def other_names(city: str) -> tuple[str, ...]:
+    """What people may call this city, too: "bangalore", "blr"."""
+    return _CITIES.get(city, ())
+
+
 def indian_cities(text: str | None) -> list[str]:
     """Every Indian city in the text, each once and in today's spelling."""
     return list(dict.fromkeys(_CITY_OF[name] for name in _CITY.findall((text or "").lower())))

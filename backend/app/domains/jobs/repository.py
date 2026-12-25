@@ -38,7 +38,7 @@ MAX_SCORED = 3000
 # "still open". It moves with every refresh, so old jobs would look new.)
 _POSTED = func.coalesce(Job.posted_date, Job.scraped_at)
 _NEWEST_FIRST = (_POSTED.desc(), Job.id)
-_POSTED_WITHIN = {"24h": 1, "3d": 3, "7d": 7, "14d": 14, "30d": 30}  # days
+_POSTED_WITHIN = {"24h": 1, "3d": 3, "7d": 7, "14d": 14, "30d": 30, "90d": 90}  # days
 
 
 class JobToScore(NamedTuple):

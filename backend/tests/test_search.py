@@ -111,7 +111,7 @@ def test_posted_means_the_posting_date_not_our_last_refresh(search, add_jobs):
     add_jobs(1, title="undated, old", scraped_at=NOW - timedelta(days=60))
     answer = search(posted_within_days=7)
     assert _titles(answer) == ["undated, new", "new"]  # newest first
-    assert answer["facets"]["posted_within"] == {"24h": 0, "3d": 2, "7d": 2, "14d": 2, "30d": 2}
+    assert answer["facets"]["posted_within"] == {"24h": 0, "3d": 2, "7d": 2, "14d": 2, "30d": 2, "90d": 3}
 
 
 def test_closed_jobs_are_not_found(search, add_jobs, client):
@@ -164,7 +164,8 @@ def test_options_offer_only_what_open_jobs_have(client, add_jobs):
     add_jobs(1, location="Delhi", role_category="Data", is_active=False, company="Gone")
     options = client.get("/api/jobs/options").json()
     assert options["total"] == 3
-    assert options["places"][:2] == [{"name": "Bengaluru", "jobs": 3}, {"name": "India", "jobs": 3}]
+    assert options["places"][0] == {"name": "Bengaluru", "also": ["bangalore", "banglore", "bengalore", "blr"], "jobs": 3}
+    assert options["places"][1] == {"name": "India", "also": [], "jobs": 3}
     assert {place["name"] for place in options["places"]} == {"Bengaluru", "India", "Remote", "Pune"}
     assert options["companies"] == ["Alpha", "beta"]
     assert options["roles"] == ["Backend", "ML / AI"]  # in the order of the taxonomy
