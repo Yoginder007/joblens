@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.exceptions import ConflictError
 from app.core.params import csv as _csv
+from app.core.ratelimit import match_limiter
 from app.domains.candidates.dependencies import CurrentCandidate
 from app.domains.jobs.repository import JobFilters
 from app.domains.matching.schemas import EligibleJobsResponse, MatchesResponse
@@ -13,7 +14,7 @@ from app.domains.matching.service import MatchingService
 from app.domains.resumes.models import Resume
 from app.domains.resumes.service import ResumeService
 
-router = APIRouter(prefix="/api/jobs", tags=["Matching"])
+router = APIRouter(prefix="/api/jobs", tags=["Matching"], dependencies=[Depends(match_limiter)])
 
 
 def _ready_resume(db: Session, resume_id: uuid.UUID, candidate, require_embedding: bool) -> Resume:

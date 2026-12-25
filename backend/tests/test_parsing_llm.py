@@ -1,16 +1,11 @@
 """Unit tests for the LLM resume parser (HTTP mocked - no network)."""
 import json
-import os
 
 import pytest
 
-os.environ.setdefault("ENVIRONMENT", "local")
-os.environ.setdefault("EMBEDDING_PROVIDER", "deterministic")
-os.environ.setdefault("CELERY_TASK_ALWAYS_EAGER", "true")
-
-from app.core.config import Settings, get_settings  # noqa: E402
-from app.services import gemini as gemini_svc  # noqa: E402
-from app.services import parsing  # noqa: E402
+from app.core.config import Settings, get_settings
+from app.services import gemini as gemini_svc
+from app.services import parsing
 
 RESUME_TEXT = (
     "Jane Doe\nSenior Backend Engineer\n"

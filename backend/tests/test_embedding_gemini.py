@@ -1,17 +1,12 @@
 """Unit tests for the Gemini embedding provider (HTTP mocked — no network)."""
-import os
-
 import httpx
 import numpy as np
 import pytest
 
-os.environ.setdefault("ENVIRONMENT", "local")
-os.environ.setdefault("EMBEDDING_PROVIDER", "deterministic")
-os.environ.setdefault("CELERY_TASK_ALWAYS_EAGER", "true")
-
-from app.core.config import Settings, get_settings  # noqa: E402
-from app.services import embedding  # noqa: E402
-from app.services import gemini as gemini_svc  # noqa: E402
+from app.core.config import Settings, get_settings
+from app.core.types import EMBEDDING_DIM
+from app.services import embedding
+from app.services import gemini as gemini_svc
 
 
 @pytest.fixture
@@ -49,16 +44,16 @@ def test_embed_text_gemini_returns_normalized_vector(gemini_settings, monkeypatc
     def fake_post(path, payload):
         captured["path"] = path
         captured["payload"] = payload
-        return {"embedding": {"values": _fake_vector(gemini_settings.EMBEDDING_DIMENSION)}}
+        return {"embedding": {"values": _fake_vector(EMBEDDING_DIM)}}
 
     monkeypatch.setattr(gemini_svc, "gemini_post", fake_post)
     vec = embedding.embed_text("senior python engineer", task=embedding.TASK_QUERY)
 
-    assert len(vec) == gemini_settings.EMBEDDING_DIMENSION
+    assert len(vec) == EMBEDDING_DIM
     assert abs(float(np.linalg.norm(vec)) - 1.0) < 1e-5  # re-normalised
     assert captured["path"].endswith(":embedContent")
     assert captured["payload"]["taskType"] == "RETRIEVAL_QUERY"
-    assert captured["payload"]["outputDimensionality"] == gemini_settings.EMBEDDING_DIMENSION
+    assert captured["payload"]["outputDimensionality"] == EMBEDDING_DIM
 
 
 def test_embed_resume_uses_query_task(gemini_settings, monkeypatch):
@@ -66,7 +61,7 @@ def test_embed_resume_uses_query_task(gemini_settings, monkeypatch):
 
     def fake_post(path, payload):
         captured["task"] = payload["taskType"]
-        return {"embedding": {"values": _fake_vector(gemini_settings.EMBEDDING_DIMENSION)}}
+        return {"embedding": {"values": _fake_vector(EMBEDDING_DIM)}}
 
     monkeypatch.setattr(gemini_svc, "gemini_post", fake_post)
     embedding.embed_resume({"current_title": "Backend Engineer", "technical_skills": ["Python"]})
@@ -84,7 +79,7 @@ def test_embed_texts_batches_and_preserves_order(gemini_settings, monkeypatch):
         calls.append(n)
         # Tag each vector by its in-batch position so order is verifiable.
         return {"embeddings": [
-            {"values": [float(i + 1)] * gemini_settings.EMBEDDING_DIMENSION}
+            {"values": [float(i + 1)] * EMBEDDING_DIM}
             for i in range(n)
         ]}
 
@@ -119,12 +114,12 @@ def test_gemini_retries_on_429_then_succeeds(gemini_settings, monkeypatch):
             raise httpx.HTTPStatusError(
                 "rate limited", request=req, response=httpx.Response(429, request=req)
             )
-        return {"embedding": {"values": _fake_vector(gemini_settings.EMBEDDING_DIMENSION)}}
+        return {"embedding": {"values": _fake_vector(EMBEDDING_DIM)}}
 
     monkeypatch.setattr(gemini_svc, "gemini_post", flaky_post)
     vec = embedding.embed_text("hello")
     assert attempts["n"] == 3
-    assert len(vec) == gemini_settings.EMBEDDING_DIMENSION
+    assert len(vec) == EMBEDDING_DIM
 
 
 def test_gemini_raises_on_non_retryable_error(gemini_settings, monkeypatch):

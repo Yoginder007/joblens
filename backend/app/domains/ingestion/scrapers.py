@@ -525,7 +525,7 @@ def _run_apify_actor(actor_id: str, run_input: dict) -> list[dict]:
     try:
         r = httpx.post(
             f"{_APIFY_BASE}/{actor_id}/run-sync-get-dataset-items",
-            params={"token": settings.APIFY_TOKEN},
+            headers={"Authorization": f"Bearer {settings.APIFY_TOKEN}"},
             json=run_input,
             timeout=120.0,
         )

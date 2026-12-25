@@ -1,14 +1,19 @@
 """
 Application configuration (pydantic-settings).
 
-Single committed stack: PostgreSQL + pgvector + Redis/Celery. There is no
-SQLite / in-process fallback — local dev runs the same stack via docker-compose.
+Production and docker-compose run PostgreSQL + pgvector. Local dev can run on
+SQLite with tasks in the same process: set DATABASE_URL (see run_local.ps1).
 """
 from functools import lru_cache
 from typing import Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
+
+
+DEFAULT_ADMIN_KEY = "change-me-in-production"
+MIN_ADMIN_KEY_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -20,7 +25,6 @@ class Settings(BaseSettings):
     APP_NAME: str = "JobLens API"
     APP_VERSION: str = "2.0.0"
     ENVIRONMENT: Literal["local", "staging", "production"] = "local"
-    DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
 
     # ── PostgreSQL ───────────────────────────────────────────────────────
@@ -29,8 +33,10 @@ class Settings(BaseSettings):
     DB_NAME: str = "job_matching_db"
     DB_USER: str = "postgres"
     DB_PASSWORD: str = "postgres"
-    DB_POOL_SIZE: int = 20
-    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 5
+    # A query that runs longer is stopped, so it can't hold its connection for ever.
+    DB_STATEMENT_TIMEOUT_S: int = 15
 
     # ── Database override (local dev) ────────────────────────────────────
     # If set (e.g. "sqlite:///./jobmatch_local.db"), this wins over the
@@ -45,13 +51,12 @@ class Settings(BaseSettings):
     # ── Embeddings ───────────────────────────────────────────────────────
     # "gemini" = real semantic vectors via the Gemini API (fits the free
     # hosting tier because inference is an HTTP call, not a local model).
-    # Output is MRL-truncated to EMBEDDING_DIMENSION, so the pgvector column
-    # and HNSW index stay at 384 — no schema migration when switching.
+    # Output is cut to the size of the pgvector column (EMBEDDING_DIM in
+    # core/types.py), so switching needs no schema migration.
     EMBEDDING_PROVIDER: Literal["sentence-transformers", "deterministic", "gemini"] = (
         "sentence-transformers"
     )
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
-    EMBEDDING_DIMENSION: int = 384
     GOOGLE_API_KEY: str = ""
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
 
@@ -137,10 +142,22 @@ class Settings(BaseSettings):
         return bool(self.SMTP_HOST and (self.SMTP_FROM or self.SMTP_USER))
 
     # ── Security ─────────────────────────────────────────────────────────
-    SCRAPER_API_KEY: str = "change-me-in-production"
-    # Per-IP fixed-window limits on auth + upload endpoints (core/ratelimit.py).
-    # Tests disable this — TestClient sends everything from one fake IP.
+    SCRAPER_API_KEY: str = DEFAULT_ADMIN_KEY
+    # Limits per visitor (core/ratelimit.py). Tests switch them off: TestClient
+    # sends everything from one address.
     RATE_LIMIT_ENABLED: bool = True
+    # Set by Render itself on every service.
+    RENDER: bool = False
+    RENDER_GIT_COMMIT: str = ""
+
+    @property
+    def client_ip_header(self) -> str | None:
+        """Header holding the visitor's address, when a proxy we trust sets it.
+
+        Render's edge (Cloudflare) overwrites CF-Connecting-IP on every request.
+        X-Forwarded-For is no use: visitors can put any address in front of it.
+        """
+        return "CF-Connecting-IP" if self.RENDER else None
 
     # ── CORS ─────────────────────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
@@ -157,10 +174,10 @@ class Settings(BaseSettings):
             elif url.startswith("postgresql://"):
                 url = "postgresql+psycopg2://" + url[len("postgresql://"):]
             return url
-        return (
-            f"postgresql+psycopg2://{self.DB_USER}:{self.DB_PASSWORD}"
-            f"@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
-        )
+        return URL.create(
+            "postgresql+psycopg2", username=self.DB_USER, password=self.DB_PASSWORD,
+            host=self.DB_HOST, port=self.DB_PORT, database=self.DB_NAME,
+        ).render_as_string(hide_password=False)
 
     @property
     def is_sqlite(self) -> bool:
@@ -176,15 +193,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_production_secrets(self) -> "Settings":
-        if self.ENVIRONMENT == "production":
-            if self.SCRAPER_API_KEY == "change-me-in-production":
+        if self.ENVIRONMENT != "local":
+            if self.SCRAPER_API_KEY == DEFAULT_ADMIN_KEY or len(self.SCRAPER_API_KEY) < MIN_ADMIN_KEY_LENGTH:
                 raise ValueError(
-                    "SCRAPER_API_KEY must be set to a non-default value in production"
+                    f"SCRAPER_API_KEY must be a random value of at least {MIN_ADMIN_KEY_LENGTH} characters"
                 )
             # Only enforce DB_PASSWORD when the discrete DB_* vars are actually
             # in use; a managed DATABASE_URL (Neon/Render) carries its own creds.
             if not self.DATABASE_URL and self.DB_PASSWORD == "postgres":
-                raise ValueError("DB_PASSWORD must be changed in production")
+                raise ValueError("DB_PASSWORD must be changed")
         if abs((self.SEMANTIC_WEIGHT + self.SKILL_WEIGHT) - 1.0) > 1e-6:
             raise ValueError("SEMANTIC_WEIGHT + SKILL_WEIGHT must sum to 1.0")
         if self.EMBEDDING_PROVIDER == "gemini" and not self.GOOGLE_API_KEY:

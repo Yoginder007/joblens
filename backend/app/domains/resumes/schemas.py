@@ -26,9 +26,3 @@ class ResumeDetailResponse(BaseModel):
     error: str | None = None
     created_at: datetime
     updated_at: datetime
-
-
-class TaskStatusResponse(BaseModel):
-    task_id: str
-    status: str
-    result: dict[str, Any] | None = None

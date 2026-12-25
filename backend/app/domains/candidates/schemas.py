@@ -1,12 +1,27 @@
 import uuid
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+
+# One spelling per address, so "Ravi@…" and "ravi@…" are the same person.
+Email = Annotated[EmailStr, Field(max_length=255), AfterValidator(str.lower)]
+# Postgres can't store a zero character.
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255, pattern=r"^[^\x00]+$")]
 
 
 class CandidateCreate(BaseModel):
-    email: EmailStr
-    full_name: str = Field(..., min_length=1, max_length=255)
+    email: Email
+    full_name: Name
+
+
+class SignupRequest(CandidateCreate):
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: Email
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class CandidateResponse(BaseModel):
@@ -18,26 +33,7 @@ class CandidateResponse(BaseModel):
     created_at: datetime
 
 
-class CandidateCreatedResponse(CandidateResponse):
-    """Returned once on register/rotate — carries the raw bearer token."""
-
-    access_token: str
-
-
-# ── Account auth (email + password) ──────────────────────────────────────────
-
-class SignupRequest(BaseModel):
-    email: EmailStr
-    full_name: str = Field(..., min_length=1, max_length=255)
-    password: str = Field(..., min_length=8, max_length=128)
-
-
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str = Field(..., min_length=1, max_length=128)
-
-
-class AuthResponse(CandidateResponse):
-    """Returned on signup/login — carries a fresh bearer token for the session."""
+class LoginResponse(CandidateResponse):
+    """The only time a login's token is shown."""
 
     access_token: str

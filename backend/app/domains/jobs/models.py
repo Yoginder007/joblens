@@ -15,11 +15,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.config import get_settings
 from app.core.database import Base
 from app.core.types import GUID, JSONType, Vector
 
-_DIM = get_settings().EMBEDDING_DIMENSION
 
 
 class Job(Base):
@@ -38,7 +36,7 @@ class Job(Base):
 
     source: Mapped[str] = mapped_column(String(100), nullable=False)
     source_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(_DIM))
+    embedding: Mapped[list[float] | None] = mapped_column(Vector())
 
     work_model: Mapped[str] = mapped_column(String(20), default="on-site")
     is_remote: Mapped[bool] = mapped_column(Boolean, default=False)

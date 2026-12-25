@@ -4,11 +4,14 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.ratelimit import alert_limiter
 from app.domains.candidates.dependencies import CurrentCandidate
 from app.domains.subscriptions.schemas import SubscriptionCreate, SubscriptionResponse
 from app.domains.subscriptions.service import SubscriptionService
 
-router = APIRouter(prefix="/api/subscriptions", tags=["Subscriptions"])
+router = APIRouter(
+    prefix="/api/subscriptions", tags=["Subscriptions"], dependencies=[Depends(alert_limiter)]
+)
 
 
 @router.post("", response_model=SubscriptionResponse, status_code=status.HTTP_201_CREATED)

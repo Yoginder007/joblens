@@ -1,15 +1,97 @@
+"""Shared test setup.
+
+Tests run on a throwaway SQLite file. With TEST_DATABASE_URL set they run on that
+Postgres instead (CI does both), and the real migrations build its tables.
+"""
 import os
+import shutil
+import tempfile
+from pathlib import Path
 
-# Pure-logic tests don't touch the DB or download a model.
-os.environ.setdefault("EMBEDDING_PROVIDER", "deterministic")
-os.environ.setdefault("ENVIRONMENT", "local")
+import pytest
 
-# Hermetic tests: FORCE external/paid scraper providers off, even if a developer
-# has real keys in backend/.env — a stray live Apify run would cost money.
-os.environ["APIFY_TOKEN"] = ""
-os.environ["ADZUNA_APP_ID"] = ""
-os.environ["ADZUNA_APP_KEY"] = ""
+_TMP = tempfile.mkdtemp(prefix="joblens-tests-")
+_POSTGRES = os.environ.get("TEST_DATABASE_URL")
 
-# TestClient sends every request from one fake IP — per-IP limits would 429
-# unrelated tests. The limiter itself is covered by targeted tests.
-os.environ["RATE_LIMIT_ENABLED"] = "false"
+# Set before the app is imported. The blank keys keep paid and outside services
+# off even if they are set in the developer's shell.
+os.environ.update({
+    "ENVIRONMENT": "local",
+    "DATABASE_URL": _POSTGRES or f"sqlite:///{_TMP}/test.db",
+    "UPLOAD_DIR": f"{_TMP}/uploads",
+    "EMBEDDING_PROVIDER": "deterministic",
+    "RESUME_PARSER": "regex",
+    "CELERY_TASK_ALWAYS_EAGER": "true",
+    "RATE_LIMIT_ENABLED": "false",
+    **dict.fromkeys(("APIFY_TOKEN", "ADZUNA_APP_ID", "ADZUNA_APP_KEY", "GOOGLE_API_KEY", "SMTP_HOST"), ""),
+})
+
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import make_url  # noqa: E402
+
+import app.db.base  # noqa: E402,F401  (registers all models)
+from app.core.config import Settings, get_settings  # noqa: E402
+
+Settings.model_config["env_file"] = None  # never read the real keys in backend/.env
+
+from app.core import ratelimit  # noqa: E402
+from app.core.database import Base, SessionLocal, get_engine, init_db  # noqa: E402
+from app.main import app as api  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _schema():
+    if _POSTGRES:
+        # The tests empty every table, so never let them near a real database.
+        assert make_url(_POSTGRES).host in ("localhost", "127.0.0.1"), "TEST_DATABASE_URL must be a local database"
+        from alembic import command
+        from alembic.config import Config
+
+        root = Path(__file__).parent.parent
+        config = Config(str(root / "alembic.ini"))
+        config.set_main_option("script_location", str(root / "alembic"))
+        command.upgrade(config, "head")
+    else:
+        init_db()
+    yield
+    get_engine().dispose()
+    shutil.rmtree(_TMP, ignore_errors=True)
+
+
+@pytest.fixture
+def db():
+    """A session on an empty database."""
+    with SessionLocal() as session:
+        for table in reversed(Base.metadata.sorted_tables):
+            session.execute(table.delete())
+        session.commit()
+        yield session
+
+
+@pytest.fixture
+def client(db):
+    return TestClient(api)
+
+
+@pytest.fixture
+def limits_on(monkeypatch):
+    """Switch the request limits on, with every counter at zero."""
+    monkeypatch.setattr(get_settings(), "RATE_LIMIT_ENABLED", True)
+    for limiter in vars(ratelimit).values():
+        if isinstance(limiter, ratelimit.RateLimiter):
+            limiter._hits.clear()
+
+
+@pytest.fixture
+def admin():
+    return {"X-API-Key": get_settings().SCRAPER_API_KEY}
+
+
+@pytest.fixture
+def guest(client):
+    """Start a guest visit; returns the header that proves it."""
+    def start(email: str = "guest@example.com", name: str = "Guest") -> dict[str, str]:
+        reply = client.post("/api/candidates", json={"email": email, "full_name": name})
+        assert reply.status_code == 201, reply.text
+        return {"Authorization": f"Bearer {reply.json()['access_token']}"}
+    return start

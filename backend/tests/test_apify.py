@@ -1,13 +1,7 @@
 """Unit tests for the Apify LinkedIn/Indeed providers (mapping + disabled path,
 no network)."""
-import os
-
-os.environ.setdefault("ENVIRONMENT", "local")
-os.environ.setdefault("EMBEDDING_PROVIDER", "deterministic")
-os.environ.setdefault("CELERY_TASK_ALWAYS_EAGER", "true")
-
-from app.domains.ingestion import scrapers  # noqa: E402
-from app.domains.ingestion.scrapers import available_portals, run_scraper_for_company  # noqa: E402
+from app.domains.ingestion import scrapers
+from app.domains.ingestion.scrapers import available_portals, run_scraper_for_company
 
 
 def test_apify_disabled_returns_empty_without_network():

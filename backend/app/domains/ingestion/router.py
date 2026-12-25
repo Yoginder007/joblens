@@ -4,6 +4,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.ratelimit import browse_limiter
 from app.core.security import verify_api_key
 from app.domains.ingestion.schemas import (
     IngestRequest,
@@ -23,14 +24,17 @@ from app.domains.ingestion.service import (
 )
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api", tags=["Ingestion"])
+# A few hundred jobs with their full descriptions.
+MAX_WEBHOOK_BYTES = 10 * 1024 * 1024
 
-
-@router.post(
-    "/scraper-webhook",
-    response_model=WebhookResponse,
-    dependencies=[Depends(verify_api_key)],
+router = APIRouter(prefix="/api", tags=["Jobs"])
+# Everything here needs the admin key and is left out of the public API docs.
+admin_router = APIRouter(
+    prefix="/api", tags=["Admin"], dependencies=[Depends(verify_api_key)], include_in_schema=False
 )
+
+
+@admin_router.post("/scraper-webhook", response_model=WebhookResponse, max_body_size=MAX_WEBHOOK_BYTES)
 def scraper_webhook(payload: ScraperWebhookPayload, db: Session = Depends(get_db)):
     inserted, updated = IngestionService(db).ingest(payload.source, payload.jobs)
     return WebhookResponse(
@@ -39,13 +43,13 @@ def scraper_webhook(payload: ScraperWebhookPayload, db: Session = Depends(get_db
     )
 
 
-@router.get("/portals", response_model=list[PortalInfo])
+@router.get("/portals", response_model=list[PortalInfo], dependencies=[Depends(browse_limiter)])
 def list_portals():
     """Directory of configured career portals (for the home page + search filter)."""
     return available_portals()
 
 
-@router.post("/ingest", response_model=IngestResponse, dependencies=[Depends(verify_api_key)])
+@admin_router.post("/ingest", response_model=IngestResponse)
 def ingest_portals(payload: IngestRequest, background: BackgroundTasks):
     """Fetch + upsert jobs for the selected companies (all configured if empty).
 
@@ -70,7 +74,7 @@ def ingest_portals(payload: IngestRequest, background: BackgroundTasks):
     )
 
 
-@router.get("/ingest/status", dependencies=[Depends(verify_api_key)])
+@admin_router.get("/ingest/status")
 def ingest_status():
     return INGEST_STATUS
 
@@ -78,7 +82,7 @@ def ingest_status():
 # ── Scheduled maintenance (driven by GitHub Actions cron on the free tier,
 #    where no Celery beat process runs) ─────────────────────────────────────
 
-@router.post("/maintenance/stale", dependencies=[Depends(verify_api_key)])
+@admin_router.post("/maintenance/stale")
 def maintenance_stale(days: int = 30):
     """Deactivate jobs not seen by any scrape in the last ``days`` days."""
     from app.workers.tasks import deactivate_stale_jobs
@@ -86,7 +90,7 @@ def maintenance_stale(days: int = 30):
     return deactivate_stale_jobs(days)
 
 
-@router.post("/maintenance/alerts", dependencies=[Depends(verify_api_key)])
+@admin_router.post("/maintenance/alerts")
 def maintenance_alerts(frequency: str = "daily"):
     """Run all active subscriptions for the given frequency (daily/weekly)."""
     from app.workers.tasks import run_subscriptions
@@ -94,7 +98,7 @@ def maintenance_alerts(frequency: str = "daily"):
     return run_subscriptions(frequency)
 
 
-@router.post("/maintenance/backfill-roles", dependencies=[Depends(verify_api_key)])
+@admin_router.post("/maintenance/backfill-roles")
 def maintenance_backfill_roles():
     """(Re)classify every job's role_category with the current taxonomy and
     deactivate non-engineering rows (INGEST_TECH_ONLY). Run once after
@@ -105,7 +109,7 @@ def maintenance_backfill_roles():
     return backfill_roles()
 
 
-@router.post("/reembed", status_code=202, dependencies=[Depends(verify_api_key)])
+@admin_router.post("/reembed", status_code=202)
 def trigger_reembed(background: BackgroundTasks):
     """Regenerate all vectors with the current embedding provider.
 
@@ -119,6 +123,6 @@ def trigger_reembed(background: BackgroundTasks):
     return {"status": "started"}
 
 
-@router.get("/reembed/status", dependencies=[Depends(verify_api_key)])
+@admin_router.get("/reembed/status")
 def reembed_status():
     return REEMBED_STATUS

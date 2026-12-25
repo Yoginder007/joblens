@@ -61,7 +61,7 @@ class Subscription(Base):
     candidate = relationship("Candidate", back_populates="subscriptions")
     resume = relationship("Resume", back_populates="subscriptions")
     deliveries = relationship(
-        "AlertDelivery", back_populates="subscription", cascade="all, delete-orphan"
+        "AlertDelivery", back_populates="subscription", cascade="all, delete-orphan", passive_deletes=True
     )
 
     __table_args__ = (

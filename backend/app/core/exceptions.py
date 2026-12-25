@@ -1,20 +1,18 @@
 """
-Domain exceptions + FastAPI handlers.
+Domain exceptions + the FastAPI handler.
 
-Services raise these (transport-agnostic); handlers translate them to HTTP so
-business logic never imports ``HTTPException``.
+Services raise these (transport-agnostic); the handler translates them to HTTP so
+business logic never imports ``HTTPException``. Anything unexpected is answered
+by ``core/middleware.py``.
 """
-import logging
-
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-
-logger = logging.getLogger(__name__)
 
 
 class AppError(Exception):
     status_code = 500
     detail = "Internal server error"
+    headers: dict[str, str] | None = None
 
     def __init__(self, detail: str | None = None):
         if detail is not None:
@@ -47,15 +45,16 @@ class ForbiddenError(AppError):
     detail = "Forbidden"
 
 
+class TooManyRequestsError(AppError):
+    status_code = 429
+
+    def __init__(self, retry_after_s: int):
+        wait = f"{retry_after_s} seconds" if retry_after_s < 120 else f"{round(retry_after_s / 60)} minutes"
+        super().__init__(f"Too many requests. Please try again in {wait}.")
+        self.headers = {"Retry-After": str(retry_after_s)}
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error_handler(request: Request, exc: AppError):
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
-
-    @app.exception_handler(Exception)
-    async def _unhandled_handler(request: Request, exc: Exception):
-        logger.error("Unhandled exception on %s", request.url.path, exc_info=True)
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Internal server error. Please try again later."},
-        )
+        return JSONResponse({"detail": exc.detail}, exc.status_code, exc.headers)

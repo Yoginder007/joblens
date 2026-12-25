@@ -1,4 +1,4 @@
-"""Repository-level filter/facet tests on in-memory SQLite.
+"""Repository-level filter/facet tests.
 
 These cover the filter semantics the UI depends on — the exact layer where the
 "Fresher preset does nothing" and "re-scraped jobs age out" bugs lived.
@@ -6,25 +6,9 @@ These cover the filter semantics the UI depends on — the exact layer where the
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-import app.db.base  # noqa: F401  (registers all models on Base.metadata)
-from app.core.database import Base
 from app.domains.jobs.models import Job
 from app.domains.jobs.repository import JobFilters, JobRepository
-
-
-@pytest.fixture()
-def db():
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
-    yield session
-    session.close()
 
 
 def _job(**overrides) -> Job:

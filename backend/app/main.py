@@ -1,8 +1,8 @@
 """
 FastAPI application factory.
 
-Schema is owned by Alembic (run ``alembic upgrade head`` before serving),
-so startup does not create tables.
+On Postgres the schema belongs to Alembic (run ``alembic upgrade head`` before
+serving); only a local SQLite file gets its tables at start-up.
 """
 import logging
 from contextlib import asynccontextmanager
@@ -14,8 +14,12 @@ from fastapi.middleware.gzip import GZipMiddleware
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.middleware import SecurityHeadersMiddleware, ServerErrorMiddleware
 
 logger = logging.getLogger(__name__)
+
+# Largest request the API reads. The few endpoints that need more say so themselves.
+MAX_BODY_BYTES = 1024 * 1024
 
 
 @asynccontextmanager
@@ -41,27 +45,30 @@ def create_app() -> FastAPI:
         docs_url="/api/docs",
         redoc_url="/api/redoc",
         lifespan=lifespan,
+        max_body_size=MAX_BODY_BYTES,
     )
 
+    # The last one added runs first, so CORS also covers what the others answer.
+    app.add_middleware(ServerErrorMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware, https_only=settings.ENVIRONMENT != "local")
+    # Job lists with descriptions are the largest thing on the wire.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Retry-After"],
+        max_age=7200,
     )
-
-    # Compress JSON responses (job lists carry descriptions + per-match reasoning,
-    # so the search/eligible payloads are the largest thing on the wire). Only
-    # kicks in above ~1KB so tiny responses skip the overhead.
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     register_exception_handlers(app)
 
     from app.domains.candidates.router import auth_router
     from app.domains.candidates.router import router as candidates_router
     from app.domains.health.router import router as health_router
-    from app.domains.ingestion.router import router as ingestion_router
+    from app.domains.ingestion.router import admin_router
+    from app.domains.ingestion.router import router as portals_router
     from app.domains.jobs.router import boards_router
     from app.domains.jobs.router import router as jobs_router
     from app.domains.matching.router import router as matching_router
@@ -77,7 +84,8 @@ def create_app() -> FastAPI:
         boards_router,
         matching_router,
         subscriptions_router,
-        ingestion_router,
+        portals_router,
+        admin_router,
     ):
         app.include_router(r)
 

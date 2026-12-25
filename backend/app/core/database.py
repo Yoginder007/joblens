@@ -11,7 +11,7 @@ Two backends share the same models via dialect-aware column types
 """
 from collections.abc import Iterator
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
@@ -48,10 +48,15 @@ def get_engine() -> Engine:
                 pool_size=settings.DB_POOL_SIZE,
                 max_overflow=settings.DB_MAX_OVERFLOW,
                 pool_pre_ping=True,
-                connect_args={
-                    "connect_timeout": 10,
-                },
+                pool_recycle=300,  # Neon drops idle connections after five minutes
+                connect_args={"connect_timeout": 10},
             )
+
+            # Per transaction, not as a connection option: Neon's pooled address
+            # refuses those.
+            @event.listens_for(_engine, "begin")
+            def _limit_query_time(conn):
+                conn.exec_driver_sql(f"SET LOCAL statement_timeout = '{settings.DB_STATEMENT_TIMEOUT_S}s'")
     return _engine
 
 
@@ -70,10 +75,20 @@ def SessionLocal() -> Session:
 
 
 def init_db() -> None:
-    """Create all tables (local/SQLite bootstrap). Postgres uses Alembic instead."""
+    """Create the tables of a local SQLite file. Postgres gets them from Alembic."""
     from app.db import base  # noqa: F401  (registers all models on metadata)
 
-    Base.metadata.create_all(bind=get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(engine)
+    # create_all never changes a table that exists, so an old file would only
+    # fail later, with a confusing error.
+    existing = inspect(engine)
+    for table in Base.metadata.sorted_tables:
+        if {column["name"] for column in existing.get_columns(table.name)} != set(table.columns.keys()):
+            raise RuntimeError(
+                f"{engine.url.database} was made by an older version of JobLens. "
+                "Delete that file, then fill a new one: python ../scripts/seed_local.py"
+            )
 
 
 def get_db() -> Iterator[Session]:

@@ -6,11 +6,12 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.params import csv as _csv
+from app.core.ratelimit import browse_limiter
 from app.domains.jobs.repository import JobFilters
 from app.domains.jobs.schemas import JobResponse, JobSearchResponse
 from app.domains.jobs.service import JobService
 
-router = APIRouter(prefix="/api/jobs", tags=["Jobs"])
+router = APIRouter(prefix="/api/jobs", tags=["Jobs"], dependencies=[Depends(browse_limiter)])
 
 
 class FilterOptions(BaseModel):
@@ -86,7 +87,9 @@ class JobBoardResponse(BaseModel):
     is_active: bool
 
 
-boards_router = APIRouter(prefix="/api/boards", tags=["Job Boards"])
+boards_router = APIRouter(
+    prefix="/api/boards", tags=["Job Boards"], dependencies=[Depends(browse_limiter)]
+)
 
 
 @boards_router.get("", response_model=list[JobBoardResponse])

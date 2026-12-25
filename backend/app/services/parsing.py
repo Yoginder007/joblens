@@ -1,5 +1,5 @@
 """
-Résumé parsing: PDF text extraction + structured extraction.
+Turns the text of a résumé into a structured profile.
 
 Two parsers behind one schema:
   - "gemini": LLM structured extraction (Gemini Flash with a JSON response
@@ -13,30 +13,10 @@ Two parsers behind one schema:
 import json
 import logging
 import re
-from pathlib import Path
 
 from app.services.skills import categorize_skills, extract_skills
 
 logger = logging.getLogger(__name__)
-
-
-def extract_text_from_pdf(file_path: str) -> str:
-    if not Path(file_path).exists():
-        raise ValueError(f"File not found: {file_path}")
-
-    import pdfplumber
-
-    pages: list[str] = []
-    with pdfplumber.open(file_path) as pdf:
-        for page in pdf.pages:
-            text = page.extract_text()
-            if text:
-                pages.append(text)
-
-    full_text = "\n".join(pages)
-    if not full_text.strip():
-        logger.warning("No text extracted from %s", file_path)
-    return full_text
 
 
 def _extract_experience_years(text: str) -> int:

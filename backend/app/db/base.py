@@ -6,7 +6,7 @@ Import this (not the individual model modules) wherever you need the full
 metadata. Order doesn't matter — SQLAlchemy resolves relationships by class name.
 """
 from app.core.database import Base  # noqa: F401
-from app.domains.candidates.models import Candidate  # noqa: F401
+from app.domains.candidates.models import Candidate, Login  # noqa: F401
 from app.domains.ingestion.models import ScrapeRun  # noqa: F401
 from app.domains.jobs.models import Job, JobBoard  # noqa: F401
 from app.domains.matching.models import JobMatch  # noqa: F401
@@ -16,6 +16,7 @@ from app.domains.subscriptions.models import AlertDelivery, Subscription  # noqa
 __all__ = [
     "Base",
     "Candidate",
+    "Login",
     "Resume",
     "Job",
     "JobBoard",

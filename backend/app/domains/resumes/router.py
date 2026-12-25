@@ -2,116 +2,101 @@ import asyncio
 import json
 import uuid
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.datastructures import UploadFile
 
-from app.core.database import get_db
-from app.core.exceptions import AuthError
-from app.core.ratelimit import upload_limiter
-from app.core.security import hash_token
+from app.core.config import get_settings
+from app.core.database import SessionLocal, get_db
+from app.core.exceptions import ValidationError
+from app.core.ratelimit import status_limiter, stream_limiter, upload_limiter
 from app.domains.candidates.dependencies import CurrentCandidate
-from app.domains.candidates.repository import CandidateRepository
 from app.domains.resumes.models import Resume
-from app.domains.resumes.schemas import (
-    ResumeDetailResponse,
-    ResumeUploadResponse,
-    TaskStatusResponse,
-)
-from app.domains.resumes.service import ResumeService
+from app.domains.resumes.schemas import ResumeDetailResponse, ResumeUploadResponse
+from app.domains.resumes.service import FINAL_STATUSES, ResumeService
 
-router = APIRouter(prefix="/api", tags=["Resumes"])
+router = APIRouter(prefix="/api/resumes", tags=["Resumes"])
 
-# Terminal résumé states — the SSE stream closes once one is reached.
-_TERMINAL = ("ready", "failed")
+_STREAM_SECONDS = 180
+_UPLOAD_DOCS = {
+    "requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+        "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}},
+    }}}}
+}
 
 
 @router.post(
-    "/resumes/upload",
+    "/upload",
     response_model=ResumeUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(upload_limiter)],
+    max_body_size=get_settings().max_file_bytes + 64 * 1024,  # the form around the file
+    openapi_extra=_UPLOAD_DOCS,
 )
-async def upload_resume(
-    candidate: CurrentCandidate,
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-):
-    """Upload a PDF résumé for the authenticated candidate; processed async."""
-    return await ResumeService(db).upload(candidate.id, file)
+async def upload_resume(request: Request, candidate: CurrentCandidate, db: Session = Depends(get_db)):
+    """Upload a résumé as a PDF. It is read in the background: follow its status.
+
+    The form is read here and not by FastAPI, which would take in the whole file
+    before it checks the login.
+    """
+    candidate_id = candidate.id
+    await run_in_threadpool(db.commit)  # a slow upload must not hold a database connection
+    async with request.form(max_files=1, max_fields=1) as form:
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise ValidationError("Please choose a PDF file.")
+        return await run_in_threadpool(ResumeService(db).upload, candidate_id, file)
 
 
-@router.get("/resumes/{resume_id}", response_model=ResumeDetailResponse)
+@router.get("", response_model=list[ResumeDetailResponse], dependencies=[Depends(status_limiter)])
+def list_resumes(candidate: CurrentCandidate, db: Session = Depends(get_db)):
+    """The signed-in person's résumés, newest first."""
+    return ResumeService(db).list_owned(candidate.id)
+
+
+@router.get("/{resume_id}", response_model=ResumeDetailResponse, dependencies=[Depends(status_limiter)])
 def get_resume(resume_id: uuid.UUID, candidate: CurrentCandidate, db: Session = Depends(get_db)):
     return ResumeService(db).get_owned(resume_id, candidate.id)
 
 
-@router.get("/resumes/{resume_id}/stream")
+@router.delete(
+    "/{resume_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(status_limiter)]
+)
+def delete_resume(resume_id: uuid.UUID, candidate: CurrentCandidate, db: Session = Depends(get_db)):
+    """Delete a résumé, what was read from it, and the alerts that use it."""
+    ResumeService(db).delete(resume_id, candidate.id)
+
+
+@router.get("/{resume_id}/stream", dependencies=[Depends(stream_limiter)])
 async def stream_resume_status(
-    resume_id: uuid.UUID,
-    token: str = Query(..., description="Bearer access token (EventSource cannot set headers)"),
+    resume_id: uuid.UUID, candidate: CurrentCandidate, db: Session = Depends(get_db)
 ):
-    """Server-Sent Events stream of a résumé's processing status until it reaches
-    a terminal state (ready/failed) — replaces client-side 1s polling.
+    """Server-Sent Events with the résumé's status until it is ``ready`` or ``failed``.
 
-    Auth rides as a ``token`` query param because the browser EventSource API
-    can't send an Authorization header. Each poll uses a fresh short-lived
-    session so it sees the worker's committed status updates.
-
-    Async on purpose: a sync generator would pin a threadpool thread per
-    watcher for up to 3 minutes — a few dozen concurrent uploads would starve
-    every sync endpoint sharing that pool. Here only the ~ms DB reads borrow a
-    thread; the 1 s waits cost nothing.
+    Async on purpose: a sync generator would occupy a thread for every person who
+    waits. Here only the short database reads borrow one.
     """
-    from app.core.database import SessionLocal
+    await run_in_threadpool(ResumeService(db).get_owned, resume_id, candidate.id)
+    await run_in_threadpool(db.close)  # don't hold a connection while streaming
 
-    def _auth() -> None:
-        db = SessionLocal()
-        try:
-            candidate = CandidateRepository(db).get_by_token_hash(hash_token(token))
-            if candidate is None:
-                raise AuthError("Invalid or expired access token")
-            ResumeService(db).get_owned(resume_id, candidate.id)  # raises 404 if not owned
-        finally:
-            db.close()
+    def current_status() -> str:
+        with SessionLocal() as session:
+            return session.scalar(select(Resume.status).where(Resume.id == resume_id)) or "failed"
 
-    def _current_status() -> str:
-        s = SessionLocal()
-        try:
-            resume = s.get(Resume, resume_id)
-            return resume.status if resume else "failed"
-        finally:
-            s.close()
-
-    # Auth + ownership up-front (short-lived session, released before streaming).
-    await run_in_threadpool(_auth)
-
-    async def event_stream():
+    async def events():
         last = None
-        for _ in range(180):  # ~3 min safety cap
-            current = await run_in_threadpool(_current_status)
+        for _ in range(_STREAM_SECONDS):
+            current = await run_in_threadpool(current_status)
             if current != last:
                 yield f"data: {json.dumps({'status': current})}\n\n"
                 last = current
-            if current in _TERMINAL:
+            if current in FINAL_STATUSES:
                 return
             await asyncio.sleep(1)
 
     return StreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
-@router.get("/tasks/{task_id}", response_model=TaskStatusResponse)
-def get_task_status(task_id: str, candidate: CurrentCandidate):
-    from app.workers.celery_app import celery_app
-
-    result = celery_app.AsyncResult(task_id)
-    return TaskStatusResponse(
-        task_id=task_id,
-        status=result.status,
-        result=result.result if result.ready() and isinstance(result.result, dict) else None,
+        events(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
     )

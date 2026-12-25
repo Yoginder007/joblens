@@ -3,7 +3,7 @@ Embedding service with a pluggable provider.
 
   - "gemini": real semantic vectors from the Gemini API (``gemini-embedding-001``)
     over plain REST (httpx) — no SDK, no torch, fits the 512 MB hosting tier.
-    Output is MRL-truncated to ``EMBEDDING_DIMENSION`` and re-normalised
+    Output is MRL-truncated to ``EMBEDDING_DIM`` and re-normalised
     client-side (truncated Gemini vectors are not unit-length), so the
     pgvector schema is identical across providers.
   - "sentence-transformers": lazy-loaded, thread-safe local model.
@@ -24,6 +24,7 @@ import threading
 import numpy as np
 
 from app.core.config import get_settings
+from app.core.types import EMBEDDING_DIM
 from app.services.gemini import gemini_call
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def _gemini_request_body(text: str, task: str, settings) -> dict:
         "model": f"models/{settings.GEMINI_EMBEDDING_MODEL}",
         "content": {"parts": [{"text": text}]},
         "taskType": task,
-        "outputDimensionality": settings.EMBEDDING_DIMENSION,
+        "outputDimensionality": EMBEDDING_DIM,
     }
 
 
@@ -90,7 +91,7 @@ def embed_text(text: str, task: str = TASK_DOCUMENT) -> list[float]:
 
     if settings.EMBEDDING_PROVIDER == "deterministic":
         rng = np.random.RandomState(_stable_seed(text))
-        vec = rng.randn(settings.EMBEDDING_DIMENSION).astype(np.float32)
+        vec = rng.randn(EMBEDDING_DIM).astype(np.float32)
     elif settings.EMBEDDING_PROVIDER == "gemini":
         data = gemini_call(
             f"models/{settings.GEMINI_EMBEDDING_MODEL}:embedContent",

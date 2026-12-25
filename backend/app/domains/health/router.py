@@ -51,12 +51,14 @@ def health_check(db: Session = Depends(get_db)):
         "status": "healthy" if db_ok else "degraded",
         "service": settings.APP_NAME,
         "version": settings.APP_VERSION,
+        "commit": settings.RENDER_GIT_COMMIT[:7] or None,
         "database": "connected" if db_ok else "unreachable",
         **stats,
     }
 
 
-@router.api_route("/health/catalogue", methods=["GET", "HEAD"])
+@router.get("/health/catalogue")
+@router.head("/health/catalogue", include_in_schema=False)
 def catalogue_check(response: Response, db: Session = Depends(get_db)):
     """200 while jobs are being refreshed, 503 once they are over two days old.
 

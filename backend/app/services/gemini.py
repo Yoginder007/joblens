@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
 _RETRYABLE = {429, 500, 502, 503, 504}
+# After this long, stop retrying: someone may be waiting for their résumé.
+_PATIENCE_S = 45
 
 
 def gemini_post(path: str, payload: dict) -> dict:
@@ -38,18 +40,17 @@ def gemini_call(path: str, payload: dict, attempts: int = 4) -> dict:
     (embeddings must NOT fall back silently, parsing may fall back to regex).
     """
     delay = 2.0
-    for attempt in range(attempts):
+    give_up_at = time.monotonic() + _PATIENCE_S
+    for tries_left in reversed(range(attempts)):
         try:
             return gemini_post(path, payload)
-        except httpx.HTTPStatusError as exc:
-            status = exc.response.status_code
-            if status not in _RETRYABLE or attempt == attempts - 1:
-                raise
-            logger.warning("Gemini HTTP %s — retry %d in %.0fs", status, attempt + 1, delay)
         except httpx.HTTPError as exc:
-            if attempt == attempts - 1:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            if status is not None and status not in _RETRYABLE:
                 raise
-            logger.warning("Gemini transport error (%s) — retry %d in %.0fs", exc, attempt + 1, delay)
+            if not tries_left or time.monotonic() > give_up_at:
+                raise
+            logger.warning("Gemini: %s, trying again in %.0f s", status or type(exc).__name__, delay)
         time.sleep(delay)
         delay *= 3
     raise RuntimeError("unreachable")  # pragma: no cover

@@ -1,97 +1,83 @@
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AuthError, ConflictError
+from app.core.ratelimit import failed_logins
 from app.core.security import (
     generate_token,
     hash_password,
     hash_token,
+    needs_rehash,
     verify_password,
 )
-from app.domains.candidates.models import Candidate
+from app.domains.candidates.models import Candidate, Login
 from app.domains.candidates.repository import CandidateRepository
 from app.domains.candidates.schemas import CandidateCreate, LoginRequest, SignupRequest
 
+LOGIN_LIFETIME = timedelta(days=30)
+
 
 class CandidateService:
+    """Every method that signs someone in returns the person and their login token."""
+
     def __init__(self, db: Session):
         self.db = db
         self.repo = CandidateRepository(db)
 
-    def register_or_rotate(self, payload: CandidateCreate) -> tuple[Candidate, str]:
+    def register_guest(self, payload: CandidateCreate) -> tuple[Candidate, str]:
+        """Start a guest visit.
+
+        It always gets a record of its own, even when the email is known already.
+        The email isn't checked, so it must never open what someone else saved.
         """
-        Guest path: upsert by email and (re)issue a bearer token.
+        guest = Candidate(email=payload.email, full_name=payload.full_name)
+        self.db.add(guest)
+        return self._sign_in(guest)
 
-        Returns the candidate plus the raw token (shown to the client once).
-        Re-registering the same email rotates the token, so the latest caller
-        owns the candidate's résumés. No password — kept for backward
-        compatibility with the original lightweight flow.
+    def signup(self, payload: SignupRequest, visitor: Candidate | None = None) -> tuple[Candidate, str]:
+        """Create an account.
 
-        Password-backed accounts are excluded: otherwise anyone who knows a
-        registered email could mint themselves a valid token for that account.
+        ``visitor`` is whoever this browser is signed in as. If that is a guest
+        with the same email, their record becomes the account and keeps its
+        résumé and alerts.
         """
-        raw_token = generate_token()
-        token_hash = hash_token(raw_token)
-
-        candidate = self.repo.get_by_email(payload.email)
-        if candidate is not None and candidate.password_hash:
-            raise ConflictError(
-                "This email belongs to a registered account. Please log in."
-            )
-        if candidate is None:
-            candidate = Candidate(
-                email=payload.email,
-                full_name=payload.full_name,
-                api_token_hash=token_hash,
-            )
-            self.repo.add(candidate)
-        else:
-            candidate.full_name = payload.full_name
-            candidate.api_token_hash = token_hash
-
-        self.db.commit()
-        self.db.refresh(candidate)
-        return candidate, raw_token
-
-    # ── Account auth ─────────────────────────────────────────────────────────
-    def signup(self, payload: SignupRequest) -> tuple[Candidate, str]:
-        """Create a password-backed account. If the email already exists, only
-        allow it when that record has no password yet (claim a guest account);
-        otherwise it's a conflict (use login)."""
-        existing = self.repo.get_by_email(payload.email)
-        if existing and existing.password_hash:
+        if self.repo.get_account(payload.email):
             raise ConflictError("An account with this email already exists. Please log in.")
 
-        raw_token = generate_token()
-        if existing is None:
-            candidate = Candidate(
-                email=payload.email,
-                full_name=payload.full_name,
-                api_token_hash=hash_token(raw_token),
-                password_hash=hash_password(payload.password),
-            )
-            self.repo.add(candidate)
-        else:
-            # Upgrade an existing guest record into a real account.
-            existing.full_name = payload.full_name
-            existing.password_hash = hash_password(payload.password)
-            existing.api_token_hash = hash_token(raw_token)
-            candidate = existing
-
-        self.db.commit()
-        self.db.refresh(candidate)
-        return candidate, raw_token
+        own_guest_record = visitor and not visitor.password_hash and visitor.email == payload.email
+        account = visitor if own_guest_record else Candidate(email=payload.email)
+        account.full_name = payload.full_name
+        account.password_hash = hash_password(payload.password)
+        self.db.add(account)
+        try:
+            return self._sign_in(account)
+        except IntegrityError:  # the same sign-up arrived twice at once
+            self.db.rollback()
+            raise ConflictError("An account with this email already exists. Please log in.") from None
 
     def login(self, payload: LoginRequest) -> tuple[Candidate, str]:
-        """Verify credentials and issue a fresh bearer token for the session."""
-        candidate = self.repo.get_by_email(payload.email)
-        # Run a verify even when the user is missing to avoid leaking which
-        # emails exist via timing (constant-ish work either way).
-        stored = candidate.password_hash if candidate else None
-        if not stored or not verify_password(payload.password, stored):
+        failed_logins.check(payload.email)
+        account = self.repo.get_account(payload.email)
+        if not verify_password(payload.password, account.password_hash if account else None):
+            failed_logins.hit(payload.email)
             raise AuthError("Invalid email or password")
+        if needs_rehash(account.password_hash):
+            account.password_hash = hash_password(payload.password)
+        return self._sign_in(account)
 
-        raw_token = generate_token()
-        candidate.api_token_hash = hash_token(raw_token)
+    def logout(self, token: str) -> None:
+        self.repo.delete_login(token)
         self.db.commit()
-        self.db.refresh(candidate)
-        return candidate, raw_token
+
+    def _sign_in(self, candidate: Candidate) -> tuple[Candidate, str]:
+        token = generate_token()
+        self.db.flush()
+        self.repo.delete_expired_logins(candidate.id)
+        self.db.add(Login(
+            candidate_id=candidate.id, token_hash=hash_token(token),
+            expires_at=datetime.now(timezone.utc) + LOGIN_LIFETIME,
+        ))
+        self.db.commit()
+        return candidate, token

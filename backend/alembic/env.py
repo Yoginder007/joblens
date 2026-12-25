@@ -1,26 +1,20 @@
-"""Alembic environment — URL and metadata come from the app, not alembic.ini."""
+"""Alembic environment: the address and the tables come from the app, not from alembic.ini."""
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import create_engine, pool
 
 from app.core.config import get_settings
-from app.core.database import Base
-from app.db import base as _models  # noqa: F401  (registers all tables on metadata)
+from app.db.base import Base  # registers all tables
 
-config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
-
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
-
-target_metadata = Base.metadata
+if context.config.config_file_name is not None:
+    fileConfig(context.config.config_file_name, disable_existing_loggers=False)
 
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=config.get_main_option("sqlalchemy.url"),
-        target_metadata=target_metadata,
+        url=get_settings().database_url,
+        target_metadata=Base.metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
@@ -30,18 +24,13 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-        )
+    engine = create_engine(get_settings().database_url, poolclass=pool.NullPool)
+    with engine.connect() as connection:
+        context.configure(connection=connection, target_metadata=Base.metadata, compare_type=True)
         with context.begin_transaction():
+            # The previous version is still serving. Fail (and keep it running)
+            # instead of blocking its queries while waiting for a table.
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
             context.run_migrations()
 
 

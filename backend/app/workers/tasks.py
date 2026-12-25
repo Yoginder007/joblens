@@ -3,6 +3,7 @@ Celery tasks. Each opens its own session via ``SessionLocal`` (Celery runs
 outside the request lifecycle, so there is no FastAPI-managed session).
 """
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from app.core.database import SessionLocal
@@ -11,53 +12,15 @@ from app.workers.celery_app import celery_app
 logger = logging.getLogger(__name__)
 
 
-@celery_app.task(bind=True, name="process_resume", max_retries=3, default_retry_delay=10)
-def process_resume(self, resume_id: str) -> dict:
-    import uuid
+@celery_app.task(name="process_resume")
+def process_resume(resume_id: str) -> None:
+    from app.domains.resumes.service import process
 
-    from app.domains.resumes.models import Resume
-    from app.services.embedding import embed_resume
-    from app.services.parsing import extract_text_from_pdf, parse_resume_text
-
-    db = SessionLocal()
-    try:
-        resume = db.get(Resume, uuid.UUID(resume_id))
-        if resume is None:
-            return {"status": "error", "detail": "Resume not found"}
-
-        resume.status = "processing"
-        db.commit()
-
-        resume.raw_text = extract_text_from_pdf(resume.file_path)
-        resume.parsed_data = parse_resume_text(resume.raw_text)
-        resume.status = "embedding"
-        db.commit()
-
-        resume.embedding = embed_resume(resume.parsed_data)
-        resume.status = "ready"
-        resume.error = None
-        db.commit()
-        return {"status": "success", "resume_id": resume_id}
-    except Exception as exc:  # noqa: BLE001
-        db.rollback()
-        try:
-            resume = db.get(Resume, uuid.UUID(resume_id))
-            if resume:
-                resume.status = "failed"
-                resume.error = str(exc)[:500]
-                db.commit()
-        except Exception:  # noqa: BLE001
-            db.rollback()
-        logger.exception("process_resume failed for %s", resume_id)
-        raise self.retry(exc=exc)
-    finally:
-        db.close()
+    process(uuid.UUID(resume_id))
 
 
 @celery_app.task(bind=True, name="generate_job_embedding", max_retries=3, default_retry_delay=10)
 def generate_job_embedding(self, job_id: str) -> dict:
-    import uuid
-
     from app.domains.jobs.models import Job
     from app.services.embedding import embed_job
 
@@ -88,11 +51,12 @@ def run_subscriptions(frequency: str) -> dict:
         service = SubscriptionService(db)
         delivered = 0
         for sub in subs:
+            sub_id = sub.id  # can't be read any more once the session has failed
             try:
                 delivered += service.run(sub)
             except Exception:  # noqa: BLE001
                 db.rollback()
-                logger.exception("run_subscriptions failed for %s", sub.id)
+                logger.exception("run_subscriptions failed for %s", sub_id)
         return {"status": "success", "frequency": frequency, "subscriptions": len(subs), "matches_sent": delivered}
     finally:
         db.close()
@@ -119,26 +83,5 @@ def deactivate_stale_jobs(days_threshold: int = 30) -> dict:
         )
         db.commit()
         return {"status": "success", "deactivated": result.rowcount}
-    finally:
-        db.close()
-
-
-@celery_app.task(bind=True, name="scrape_company_jobs", max_retries=3, default_retry_delay=10)
-def scrape_company_jobs(self, company_name: str) -> dict:
-    from app.domains.ingestion.scrapers import run_scraper_for_company
-    from app.domains.ingestion.service import IngestionService
-    from app.domains.jobs.schemas import JobCreate
-
-    db = SessionLocal()
-    try:
-        raw = run_scraper_for_company(company_name)
-        jobs = [JobCreate(**data) for data in raw]
-        # Source = company so the UI can group/filter by portal.
-        inserted, updated = IngestionService(db).ingest(company_name, jobs)
-        return {"status": "success", "company": company_name, "inserted": inserted, "updated": updated}
-    except Exception as exc:  # noqa: BLE001
-        db.rollback()
-        logger.exception("scrape_company_jobs failed for %s", company_name)
-        raise self.retry(exc=exc)
     finally:
         db.close()

@@ -49,6 +49,11 @@ class JSONType(TypeDecorator):
         return dialect.type_descriptor(JSON())
 
 
+# Size of every stored vector. Fixed by the database column, so changing it needs
+# a migration and new vectors for every job and résumé.
+EMBEDDING_DIM = 384
+
+
 class Vector(TypeDecorator):
     impl = JSON
     cache_ok = True
@@ -57,18 +62,12 @@ class Vector(TypeDecorator):
         def cosine_distance(self, other):
             return self.op("<=>", return_type=Float)(other)
 
-        def l2_distance(self, other):
-            return self.op("<->", return_type=Float)(other)
-
     comparator_factory = Comparator
-
-    def __init__(self, dim: int = 384, **kw):
-        self.dim = dim
-        super().__init__(**kw)
 
     def load_dialect_impl(self, dialect):
         if dialect.name == "postgresql":
             from pgvector.sqlalchemy import Vector as PGVector
 
-            return dialect.type_descriptor(PGVector(self.dim))
-        return dialect.type_descriptor(JSON())
+            return dialect.type_descriptor(PGVector(EMBEDDING_DIM))
+        # Store "no vector" as an empty column, not as the JSON text "null".
+        return dialect.type_descriptor(JSON(none_as_null=True))
