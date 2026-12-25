@@ -107,11 +107,13 @@ _WORK_MODELS = (
     ("remote", re.compile(r"\bremote(?:ly)?\b|\bwork from home\b|\bwfh\b|\banywhere\b")),
     ("on-site", re.compile(r"\bon[- ]?site\b|\bin[- ]?office\b|\bwork from office\b|\bwfo\b|\bin[- ]person\b")),
 )
-# "Work mode: Hybrid", "Location: Pune (Remote)", "This is a hybrid role".
+# "Work mode: Hybrid", "Location: Pune (Remote)", "This is a hybrid role", and the tag that
+# companies add for LinkedIn: "#LI-Hybrid", also written "#LI_Hybrid" or "#Linkedin_Hybrid".
 _STATED_IN_TEXT = re.compile(
     r"(?:\b(?:work(?:place|ing)?\s*(?:mode|model|type|arrangement|location)|job type|location|mode)\s*[:\-–—]\s*[^\n.]{0,60}"
     r"|\bthis (?:is an?|role is an?|position is an?|role is|position is)\s+(?:\w+[\s-]+){0,2}?"
-    r"(?:hybrid|remote|on[- ]?site|in[- ]office)\b)"
+    r"(?:hybrid|remote|on[- ]?site|in[- ]office)\b"
+    r"|#\s?(?:li|linkedin)\s?[-_]\s?(?:hybrid|remote|on[- ]?site)\b)"
 )
 
 
@@ -119,7 +121,7 @@ def work_model(*stated: str | None, text: str = "") -> str | None:
     """remote, hybrid or on-site. None when neither the source's fields nor the text say so."""
     for said in (*stated, *_STATED_IN_TEXT.findall(text.lower())):
         for name, pattern in _WORK_MODELS:
-            if said and pattern.search(said.lower()):
+            if said and pattern.search(said.lower().replace("_", " ")):
                 return name
     return None
 

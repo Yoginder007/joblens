@@ -57,6 +57,16 @@ def test_a_job_for_beginners_needs_no_years():
     ([None, "Bengaluru"], "This is a remote position.", "remote"),
     # Named somewhere in the text, but not about this job
     ([None, "Bengaluru"], "You will debug remote servers with a hybrid cloud.", None),
+    # The tag for LinkedIn, as companies really write it
+    ([None, "Bengaluru"], "B.E. Computer Science or equivalent\n#LI-Hybrid", "hybrid"),
+    ([None, "Bengaluru"], "Equivalent experience. #LI_Hybrid.", "hybrid"),
+    ([None, "Bengaluru"], "# LI_Hybrid", "hybrid"),
+    ([None, "Bengaluru"], "#LI - Hybrid", "hybrid"),
+    ([None, "Bengaluru"], "#Linkedin_Hybrid", "hybrid"),
+    ([None, "Bengaluru"], "#LI-Onsite #LI-DS1", "on-site"),
+    ([None, "Bengaluru"], "#LI-REMOTE", "remote"),
+    ([None, "Bengaluru"], "#LI-DS1 #LI_P19151_3559177", None),
+    (["ON_SITE", "Bengaluru"], "#LI-Remote", "on-site"),  # the source's own field comes first
     ([None, None], "", None),
 ])
 def test_work_model(stated, text, expected):
