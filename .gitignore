@@ -42,6 +42,7 @@ frontend/build/
 # Local screenshot / inspection output (throwaway visual artifacts)
 frontend/.shots/
 frontend/.inspect/
+frontend/test-results/
 
 # Build / dist
 dist/

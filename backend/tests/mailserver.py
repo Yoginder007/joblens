@@ -11,7 +11,10 @@ class MailServer(socketserver.ThreadingTCPServer):
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _Conversation)
-        self.port = self.server_address[1]
+        self.settings = {  # for the app that is to send its emails here
+            "SMTP_HOST": "127.0.0.1", "SMTP_PORT": self.server_address[1], "SMTP_USE_TLS": False,
+            "SMTP_FROM": "JobLens <alerts@joblens.example>",
+        }
         self.received: list[EmailMessage] = []
         self.refuse = False
 

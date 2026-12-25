@@ -65,5 +65,20 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements-*.txt
+      - run: pip install -r ../backend/requirements-test.txt
+      - name: Tests of the whole site in a browser
+        run: npm run test:site
+      - name: Keep the pictures of what failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-tests
+          path: frontend/test-results
+          if-no-files-found: ignore
       - name: Known security problems in the packages (only a warning)
         run: npm audit --omit=dev || echo "::warning::npm audit found something, see this step"

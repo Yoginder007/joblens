@@ -29,9 +29,16 @@ export default function SiteShell({ children }: { children: ReactNode }) {
   const { health } = useServer();
   const [dialog, setDialog] = useState<{ name: DialogName; open: boolean } | null>(null);
   const openDialog = useCallback((name: DialogName) => setDialog({ name, open: true }), []);
-  const match = useMatchFlow(path === "/match", openDialog);
   // It keeps its name while it fades out.
-  const box = { open: !!dialog?.open, onClose: () => setDialog((last) => last && { ...last, open: false }) };
+  const closeDialog = useCallback(() => setDialog((last) => last && { ...last, open: false }), []);
+  const box = { open: !!dialog?.open, onClose: closeDialog };
+  const match = useMatchFlow(path === "/match", openDialog);
+
+  // After "Back", or a link from an email in the same tab, there is another page below the box.
+  useEffect(() => {
+    window.addEventListener("popstate", closeDialog);
+    return () => window.removeEventListener("popstate", closeDialog);
+  }, [closeDialog]);
 
   return (
     <MotionConfig reducedMotion="user">

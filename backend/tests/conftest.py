@@ -6,8 +6,7 @@ Postgres instead (CI does both), and the real migrations build its tables.
 import os
 import shutil
 import tempfile
-import uuid
-from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -40,12 +39,11 @@ from app.core import ratelimit  # noqa: E402
 from app.core.database import Base, SessionLocal, get_engine, init_db  # noqa: E402
 from app.domains.candidates.models import Candidate  # noqa: E402
 from app.domains.health import service as health  # noqa: E402
-from app.domains.jobs.models import Job, JobPlace  # noqa: E402
 from app.domains.jobs.service import forget_options  # noqa: E402
 from app.domains.resumes.models import Resume  # noqa: E402
 from app.main import app as api  # noqa: E402
 from app.services.embedding import RESUME, embed_text, vector_key  # noqa: E402
-from app.services.places import places_of  # noqa: E402
+from tests.jobs import make_jobs  # noqa: E402
 from tests.mailserver import MailServer  # noqa: E402
 
 
@@ -87,31 +85,8 @@ def client(db):
 
 @pytest.fixture
 def add_jobs(db):
-    """Store open jobs; whatever isn't given gets a plain default.
-
-    ``text``: what their vectors are made from. Without it they have none.
-    """
-    def add(count: int = 1, text: str | None = None, **values) -> list[Job]:
-        if text:
-            values |= {"embedding": embed_text(text), "vector_key": vector_key(text)}
-        jobs = [
-            Job(**{
-                "title": f"Backend Engineer {n}", "company": "Acme", "description": "Build things.",
-                "technical_skills": ["Python"], "location": "Pune, India", "source": "Acme",
-                "source_id": uuid.uuid4().hex, "job_url": f"https://jobs.example/{n}", "work_model": "remote",
-                "role_category": "Backend", "scraped_at": datetime.now(timezone.utc) + timedelta(seconds=1),
-                **values,
-            })
-            for n in range(count)
-        ]
-        db.add_all(jobs)
-        db.flush()
-        db.add_all(
-            JobPlace(job_id=job.id, place=place) for job in jobs for place in places_of(job.location, job.work_model)
-        )
-        db.commit()
-        return jobs
-    return add
+    """Store made-up open jobs, see ``make_jobs``."""
+    return partial(make_jobs, db)
 
 
 @pytest.fixture
@@ -156,11 +131,8 @@ def guest(client):
 def inbox(monkeypatch):
     """Switches email on, with a server that keeps what it receives."""
     with MailServer() as server:
-        for name, value in {
-            "SMTP_HOST": "127.0.0.1", "SMTP_PORT": server.port, "SMTP_USE_TLS": False,
-            "SMTP_FROM": "JobLens <alerts@joblens.example>", "SITE_URL": "https://site.example",
-            "RENDER_EXTERNAL_URL": "https://api.example",
-        }.items():
+        links = {"SITE_URL": "https://site.example", "RENDER_EXTERNAL_URL": "https://api.example"}
+        for name, value in (server.settings | links).items():
             monkeypatch.setattr(get_settings(), name, value)
         ratelimit.mails_per_address._hits.clear()
         yield server

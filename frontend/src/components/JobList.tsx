@@ -58,7 +58,7 @@ export default function JobList() {
   // Up and down go through the list, but only from inside of it: elsewhere they scroll.
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    const titles = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("h3 button")];
+    const titles = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("h2 button")];
     const at = titles.indexOf(event.target as HTMLButtonElement);
     if (!wide || !step || at < 0) return;
     event.preventDefault();
@@ -120,13 +120,13 @@ function JobItem({ job, open, onOpen }: { job: JobSummary; open: boolean; onOpen
       <div className="flex items-start gap-3">
         <CompanyAvatar name={job.company} />
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold leading-snug text-foreground">
+          <h2 className="text-sm font-semibold leading-snug text-foreground">
             {/* The button covers the whole card; the link below lies on top of it. */}
             <button type="button" aria-current={open || undefined} onClick={() => onOpen(job.id)}
               className="text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-3 focus-visible:after:ring-inset focus-visible:after:ring-ring/50">
               {job.title}
             </button>
-          </h3>
+          </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
             <span className="font-medium text-foreground">{job.company}</span>
             {job.source !== job.company && ` · via ${job.source}`}
