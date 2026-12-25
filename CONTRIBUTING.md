@@ -5,7 +5,7 @@ team-grade practices so the codebase stays consistent and reviewable.
 
 ## Local setup
 
-**Prerequisites:** Python 3.11+, Node 20+. No Docker required for dev.
+**Prerequisites:** Python 3.11+, Node 24+. No Docker required for dev.
 
 ```bash
 # Backend — SQLite + in-process tasks + deterministic embeddings
@@ -21,8 +21,8 @@ npm install
 npm run dev                            # → http://localhost:3000
 ```
 
-The full production stack (Postgres + pgvector + Redis/Celery) runs via
-`docker-compose up`.
+The full stack (Postgres + pgvector + Redis/Celery) runs with `docker compose up`,
+after you copied `backend/.env.example` to `backend/.env`.
 
 ## Project layout
 
@@ -65,8 +65,9 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the *why*.
 ```bash
 # Backend
 cd backend
-python -m py_compile $(git ls-files 'app/*.py' 'tests/*.py')
-EMBEDDING_PROVIDER=deterministic ENVIRONMENT=local pytest
+pytest                                 # SQLite, no settings needed
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/test pytest
+                                       # the same on Postgres; EMPTIES that database
 
 # Frontend
 cd frontend
@@ -74,8 +75,8 @@ npm run lint
 npm run build      # also type-checks
 ```
 
-CI (GitHub Actions) runs the backend suite against a **real pgvector Postgres**
-service plus the frontend lint/build on every push.
+CI (GitHub Actions) runs the backend tests on SQLite and on Postgres with pgvector,
+plus the frontend lint and build, on every push to `main` and to `check/…` branches.
 
 ## Commit conventions
 
@@ -94,8 +95,13 @@ Keep commits focused; describe the *why* in the body when non-obvious.
 
 ## Branching
 
-`main` is always deployable (auto-deploys to Render + Vercel). Develop on
-feature branches and open a PR into `main`.
+A push to `main` goes live on Render and Vercel. To run the checks first, push the
+same commits to a `check/…` branch, and to `main` once they are green:
+
+```bash
+git push origin HEAD:check/my-change
+git push origin main && git push origin --delete check/my-change
+```
 
 ## Environment variables
 

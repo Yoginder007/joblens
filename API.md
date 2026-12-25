@@ -6,22 +6,41 @@ ReDoc: `/api/redoc`
 
 ## Authentication
 
-Résumé, matching, and subscription endpoints are **owner-scoped**. Register a
-candidate to receive a one-time bearer token, then send it as:
+Résumé, matching and alert endpoints (🔒) only reach the signed-in person's own
+data. Signing up, logging in and starting a guest visit each return an
+`access_token`. Send it with every request:
 
 ```
 Authorization: Bearer <access_token>
 ```
 
-Re-registering the same email **rotates** the token (latest caller owns the
-candidate's résumés). Ingestion uses a separate `X-API-Key` header.
+A token works for 30 days, or until you log out with it. One person can have
+several at the same time, for example on a laptop and a phone.
+
+Admin endpoints (adding jobs, maintenance) take the `X-API-Key` header instead. They
+aren't listed in the Swagger docs.
+
+## Limits
+
+| What | Limit |
+|------|-------|
+| Log in, sign up | 10 a minute, each |
+| Wrong passwords for one email | 10 in 15 minutes |
+| Guest visits | 20 a minute |
+| Uploads | 6 a minute, 10 MB each |
+| Matching, alerts | 30 a minute, each |
+| Browsing, account and résumé status | 120 a minute, each |
+| Any other request body | 1 MB |
+
+They count per visitor. Above them the answer is `429` with a `Retry-After`
+header, or `413` when the body is too large.
 
 ---
 
-## Auth (accounts)
+## Accounts
 
-Password-backed accounts. Passwords are hashed with **scrypt** (stdlib,
-memory-hard, per-user random salt). Both endpoints return a session bearer token.
+Passwords are stored as Argon2id hashes. An email is trimmed and lower-cased, so
+its spelling doesn't matter.
 
 ### `POST /api/auth/signup`
 ```jsonc
@@ -29,23 +48,29 @@ memory-hard, per-user random salt). Both endpoints return a session bearer token
 { "email": "you@example.com", "full_name": "Your Name", "password": "min-8-chars" }
 // 201 — { id, email, full_name, created_at, access_token }
 ```
-`409` if an account with that email already exists; an existing **guest**
-record (no password) is upgraded in place.
+`409` if an account with that email already exists. A guest who sends their own
+token along, and signs up with the email of that visit, keeps their résumé and
+alerts. Without that token the new account starts empty: the email alone proves
+nothing.
 
 ### `POST /api/auth/login`
 ```jsonc
 { "email": "you@example.com", "password": "•••" }   // 200 → { …, access_token }
 ```
-`401` on bad email/password (constant-time, doesn't reveal which). Login
-**rotates** the token, invalidating prior sessions.
+`401` on a wrong email or password. The answer, and the time it takes, are the
+same in both cases. Other logins of the same person stay valid.
+
+### `POST /api/auth/logout`  🔒
+Ends the login whose token is sent. `204`.
 
 ---
 
 ## Candidates
 
 ### `POST /api/candidates`  (guest)
-Lightweight register-or-rotate by email, no password. Returns the bearer token
-**once**. Kept for backward compatibility / quick guest use.
+Start a visit without a password. Every call makes a new record, also for an email
+that is known already, so nobody can open someone else's data by typing their
+address.
 
 ```jsonc
 { "email": "you@example.com", "full_name": "Your Name" }
@@ -60,22 +85,30 @@ Returns the authenticated candidate. `401` without a valid token.
 ## Résumés
 
 ### `POST /api/resumes/upload`  🔒
-`multipart/form-data` with a `file` field (PDF, size-capped). Returns `202`
-immediately; parsing + embedding happen asynchronously.
+`multipart/form-data` with a `file` field (PDF, up to 10 MB). Returns `202` at
+once; the résumé is read in the background and the file is then deleted. Uploading
+the same file again returns the résumé that is already there.
 
 ```jsonc
 { "id": "uuid", "candidate_id": "uuid", "file_name": "resume.pdf", "status": "pending" }
 ```
 
 ### `GET /api/resumes/{id}`  🔒
-Poll for status: `pending → processing → embedding → ready` (or `failed`).
-When `ready`, includes `parsed_data` (experience, skills, title).
+Poll for status: `pending → processing → embedding → ready` (or `failed`, with a
+reason in `error` that can be shown to the person). When `ready`, includes
+`parsed_data` (experience, skills, title).
 
-### `GET /api/resumes/{id}/stream`
-Server-Sent Events stream of the résumé's status until it reaches `ready`/`failed`
-— one connection instead of polling. Auth rides as a `?token=` query param (the
-browser `EventSource` API can't set headers); the frontend falls back to polling
-`GET /api/resumes/{id}` if the stream is unavailable.
+### `GET /api/resumes/{id}/stream`  🔒
+Server-Sent Events with the status until it is `ready` or `failed`: one connection
+instead of polling. The token goes into the header as everywhere else, so browsers
+need `fetch` here (`EventSource` can't send headers). The site falls back to
+polling when the stream is unavailable.
+
+### `GET /api/resumes`  🔒
+Your résumés, newest first.
+
+### `DELETE /api/resumes/{id}`  🔒
+Deletes a résumé, everything read from it, and the alerts that use it. `204`.
 
 ---
 
@@ -178,7 +211,8 @@ switch — background; poll `GET /api/reembed/status`).
 ## Health
 
 ### `GET /api/health`
-`{ status, service, version, database, active_jobs, candidates, ready_resumes, last_refreshed_at }`.
+`{ status, service, version, commit, database, active_jobs, candidates, ready_resumes, last_refreshed_at }`.
+`commit` is the version of the code that is running.
 
 ### `GET /api/health/catalogue`
 `{ status, last_refreshed_at }` — `200` while jobs are being refreshed, `503` once

@@ -55,9 +55,14 @@ Routers never write SQL; services never parse HTTP.
   This is the key abstraction that lets the **same ORM models** run on
   PostgreSQL (prod, native `uuid`/`jsonb`/`vector`) and SQLite (local dev,
   `char(36)`/`json`) with **no `if dialect == ...` branching in models**.
-- **`security.py`** — bearer-token hashing/verification.
+- **`security.py`** — admin key, login tokens (only their SHA-256 is stored) and
+  passwords (Argon2id; older scrypt hashes are renewed at the next login).
+- **`ratelimit.py`** — sliding-window limits per visitor, kept in memory because
+  one small process serves everything.
+- **`middleware.py`** — security headers, and a JSON answer for unexpected errors
+  that the browser can read.
 - **`exceptions.py`** — domain exceptions mapped to HTTP responses centrally.
-- **`database.py`** — lazy engine + session factory.
+- **`database.py`** — lazy engine + session factory; every query has a time limit.
 
 ## 3. The matching engine
 
@@ -87,20 +92,26 @@ backed by a Python cosine fallback.
 ## 4. Data flow: résumé → matches
 
 ```
-1. POST /api/candidates            → upsert by email, issue one-time bearer token
-2. POST /api/resumes/upload        → stream PDF to disk (size-capped), row=pending
-                                      → task: parse (Gemini/regex) → embed → ready
+1. POST /api/candidates            → a new guest record with its own login token
+2. POST /api/resumes/upload        → check login and size, save the PDF, row=pending
+                                      → task: read (own process) → parse (Gemini/regex)
+                                        → embed → ready, PDF deleted
 3. GET  /api/resumes/{id}/stream   → SSE status until ready (falls back to polling)
 4. GET  /api/jobs/eligible?...     → hard-filter + score + rank (Smart or Direct mode)
 ```
 
-Heavy work (PDF parse, embedding) runs in a **Celery task** so the upload request
-returns immediately (`202 Accepted`); the client watches progress over a
-**Server-Sent Events** stream. In production on the free tier, Celery runs in
-**eager mode** (in-process) to avoid a separate Redis broker — but is dispatched
-onto a **worker thread** so the ~15–20 s parse+embed never blocks the single web
-worker's event loop (which would starve health checks and trigger a restart). The
-same code runs with a real Redis broker + worker via `docker-compose`.
+The upload answers at once (`202 Accepted`) and the work happens in the background;
+the client watches it over a **Server-Sent Events** stream. With `docker-compose`
+a Celery worker does it. The free tier has no worker, so there a pool of three
+threads does the same inside the API process.
+
+**A PDF comes from a stranger**, and a small one can be built to need gigabytes of
+memory. So `services/pdf.py` reads it in a **process of its own** with limits on
+memory, time, pages and text: a harmful file only stops itself, not the server.
+
+**Whose data?** An email typed into the guest form proves nothing, so it never opens
+an existing record: each visit gets a new one. Only a password, or the token of
+that very visit, does.
 
 ## 5. Ingestion
 
@@ -141,15 +152,15 @@ Postgres concern only.
 | Eager Celery in prod | avoids a paid Redis instance | no distributed worker pool in the demo (fine at demo scale); Beat schedules are driven by a GitHub Actions cron hitting key-protected `/api/maintenance/*` + background `/api/ingest` endpoints |
 | LLM résumé parsing (Gemini Flash, JSON-schema output) with regex fallback | structured extraction beats keyword regex on any layout | parsing degrades gracefully offline/over-quota — `parsed_data.parser` records which engine produced each result |
 | Dialect-aware types vs. two model sets | one source of truth for models | a thin custom `TypeDecorator` layer to maintain |
-| Bearer token (hashed) auth | scopes résumé PII without a full auth stack | not full session/OAuth (a documented next step) |
+| Login tokens in `localStorage`, one row per login | works across the two domains (Vercel, Render) without cookies; logins end after 30 days or on log-out | a script injected into the site could read the token, so the site sets a content policy |
 
 ## 8. Testing
 
-- **Backend:** `pytest` over the pure matching engine, skill normalization,
-  scrapers/URL parsing, auth, config, the Gemini embedding provider + LLM
-  parser (HTTP mocked), and the maintenance endpoints — run with
-  `EMBEDDING_PROVIDER=deterministic` so no network or model download is
-  needed.
+- **Backend:** `pytest` over the pure parts (matching, skills, URL parsing) and,
+  over HTTP, accounts, uploads, limits and the maintenance endpoints. Outside
+  services are replaced, so no network, key or model is needed. The tests run on
+  SQLite, or on Postgres when `TEST_DATABASE_URL` is set; there they also run every
+  migration on data as older versions left it.
 - **Frontend:** `npm run lint` + `npm run build` (type-checks the whole tree).
-- **CI:** GitHub Actions provisions a pgvector Postgres service and runs
-  migrations + tests against the **real** database path.
+- **CI:** GitHub Actions runs the backend tests on both databases, and the
+  frontend checks.

@@ -116,9 +116,10 @@ frontend/src/
   a transparent, weighted scoring function — behind a pluggable provider so
   tests/CI run fully offline on deterministic vectors.
 - **Production thinking:** Alembic-owned schema, env-driven config with a
-  production-secret guard, CORS, bearer-token auth scoping résumé PII, per-IP
-  rate limiting on auth/upload, SSRF-guarded webhook destinations, an async SSE
-  status stream, and a memory-aware deploy (API-based embeddings — no torch —
+  production-secret guard, logins that reach only the person's own data
+  (Argon2id, hashed tokens with an end date), rate limits per visitor, uploads
+  read in a separate process with hard limits, SSRF-guarded webhook destinations,
+  an async SSE status stream, and a memory-aware deploy (API-based embeddings — no torch —
   for free-tier hosting, with batched, rate-limit-aware re-embedding and role
   backfill via key-protected endpoints).
 - **Frontend craft:** a cohesive monochrome dark/light design system (shadcn-ui
@@ -143,12 +144,12 @@ npm run dev                         # http://localhost:3000
 ```
 
 The committed production stack (Postgres + pgvector + Redis/Celery) also runs
-end-to-end via `docker-compose up`.
+end-to-end via `docker compose up`.
 
 ## Tests
 
 ```bash
-cd backend && EMBEDDING_PROVIDER=deterministic ENVIRONMENT=local pytest
+cd backend && pytest
 cd frontend && npm run lint && npm run build
 ```
 

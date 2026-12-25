@@ -34,7 +34,9 @@ Keep that connection string for step 2.
    - `DATABASE_URL` → the Neon string from step 1 (paste as-is; the app
      normalises `postgresql://` → the psycopg2 driver automatically).
    - `GOOGLE_API_KEY` → a Gemini API key (used for embeddings + résumé parsing).
-   - `SCRAPER_API_KEY` → any strong random string.
+   - `SCRAPER_API_KEY` → a random value of at least 32 characters (it opens the
+     admin endpoints): `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+     Save the same value as the `SCRAPER_API_KEY` secret of the GitHub repo.
    - `CORS_ORIGINS` → leave as a placeholder for now; you'll set it to the
      Vercel URL in step 4 (e.g. `https://joblens.vercel.app`).
    - `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` → free job aggregator (from step 0).
@@ -139,5 +141,6 @@ After each refresh the workflow also lists its sources: one that can't be read
 |--------|-----|
 | Frontend loads but no jobs / CORS error in console | `CORS_ORIGINS` on Render must exactly match the Vercel origin |
 | Backend 500 on boot | check `DATABASE_URL` is the full Neon string; check logs for migration errors |
-| "App refuses to boot in production" | `SCRAPER_API_KEY` is still the default — set a real one |
+| "SCRAPER_API_KEY must be a random value…" | set a key of at least 32 characters, in Render and as the GitHub secret |
+| Which version is live? | `commit` in `/api/health` |
 | First request very slow | free instance waking from sleep — expected |
