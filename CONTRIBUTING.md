@@ -62,6 +62,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the *why*.
   `.field`, …) instead of new markup.
 - Everything has to work with the keyboard and at a width of 320 px. Movement goes behind
   `motion-safe:`.
+- `node scripts/shoot.mjs` takes pictures of all pages in both themes and three widths
+  (`--readme`: those in the README).
 
 ## Testing & checks (run before every commit)
 
@@ -77,10 +79,16 @@ cd frontend
 npm run lint
 npm test
 npm run build      # also type-checks
+npm run test:site  # the whole site in a browser, with the build from above
 ```
 
-CI (GitHub Actions) runs the backend tests on SQLite and on Postgres with pgvector,
-plus the frontend checks, on every push to `main` and to `check/…` branches.
+`test:site` uses the Edge or Chrome that is installed, and starts everything it needs on
+the ports 3000 and 8000: the site, and the real API with made-up jobs and a mail server of
+its own (`backend/tests/site_api.py`). It also checks contrast, labels and headings with
+axe, in both themes, down to a width of 320 px.
+
+CI (GitHub Actions) runs all of this, the backend tests on SQLite and on Postgres with
+pgvector, on every push to `main` and to `check/…` branches.
 
 ## Commit conventions
 
@@ -99,8 +107,9 @@ Keep commits focused; describe the *why* in the body when non-obvious.
 
 ## Branching
 
-A push to `main` goes live on Render and Vercel. To run the checks first, push the
-same commits to a `check/…` branch, and to `main` once they are green:
+A push to `main` goes live. Render waits until the checks have passed, Vercel only when it
+is told to ([DEPLOY.md](DEPLOY.md#5-finishing-touches)). To run them first, push the same
+commits to a `check/…` branch, and to `main` once they are green:
 
 ```bash
 git push origin HEAD:check/my-change

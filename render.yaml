@@ -18,6 +18,7 @@ services:
     buildCommand: pip install -r requirements-prod.txt
     startCommand: bash start_prod.sh
     healthCheckPath: /api/alive    # doesn't ask the database, so that Neon can sleep
+    autoDeployTrigger: checksPass  # a push goes live only when the tests on GitHub have passed
     envVars:
       - key: ENVIRONMENT
         value: production

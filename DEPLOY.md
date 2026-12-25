@@ -82,6 +82,9 @@ Keep that connection string for step 2.
   workflow**, with the task `refresh`.
 - In Render's settings, the **Health Check Path** should be `/api/alive`. It doesn't ask
   the database, so Neon can sleep when nobody visits.
+- **Only tested versions go live.** Render: **Settings → Auto-Deploy → After CI Checks Pass**
+  (`render.yaml` sets it for a new service). Vercel: **Settings → Build and Deployment →
+  Deployment Checks → Add Checks → GitHub**, and choose both jobs of the "CI" workflow.
 
 ## 6. Keeping the free instance warm (optional)
 
@@ -172,6 +175,7 @@ the site runs somewhere else. When an alert can't be sent, the daily workflow tu
 | Backend 500 on boot | check `DATABASE_URL` is the full Neon string; check logs for migration errors |
 | "SCRAPER_API_KEY must be a random value…" | set a key of at least 32 characters, in Render and as the GitHub secret |
 | Which version is live? | `commit` in `/api/health` |
+| A push doesn't go live | its checks on GitHub have failed or are still running (**Actions → CI**) |
 | The `alerts` run fails | the mail settings are wrong, or the port is blocked (use 2525); the reason is in Render's log |
 | The `refresh` run names a source every day | its job board has moved: look for the new address on the company's career page and change `ingestion/portals.py` |
 | First request very slow | free instance waking from sleep — expected |
