@@ -157,8 +157,9 @@ An unknown parameter is refused with `422`, so a typo can't show unfiltered jobs
 | `limit` / `offset` | int | paging, `limit` ≤ 100 |
 
 Returns `{ total, jobs[], facets }`. A job says only what its source says: whatever is
-missing there (years, work model, type, pay) is `null`. `facets` counts the jobs behind
-each choice as if that filter were still empty.
+missing there (years, work model, type, pay) is `null`. `summary` holds the first
+sentences; the full text comes with the single job. `facets` counts the jobs behind each
+choice as if that filter were still empty.
 
 ### `GET /api/jobs/{id}`
 One job with its full description, also when it is closed (`is_active: false`).

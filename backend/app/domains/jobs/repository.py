@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from sqlalchemy import (
     ColumnElement,
+    Select,
     String,
     Text,
     and_,
@@ -59,8 +60,7 @@ class JobRepository:
         return self.db.get(Job, job_id)
 
     def by_ids(self, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Job]:
-        jobs = select(Job).where(Job.id.in_(list(ids))).options(defer(Job.embedding))
-        return {job.id: job for job in self.db.scalars(jobs)}
+        return {job.id: job for job in self.db.scalars(_short(select(Job).where(Job.id.in_(list(ids)))))}
 
     def search(self, f: JobSearch) -> list[Job]:
         # Every order ends with the id. Hundreds of jobs share a date, and without a last
@@ -71,7 +71,7 @@ class JobRepository:
         elif f.sort_by == "relevance" and (words := _words(f.q)):
             in_title = sum(case((_contains(Job.title, word), 1), else_=0) for word in words)
             order = (in_title.desc(), *_NEWEST_FIRST)
-        jobs = select(Job).where(Job.is_active, *_conditions(f).values()).options(defer(Job.embedding))
+        jobs = _short(select(Job).where(Job.is_active, *_conditions(f).values()))
         return list(self.db.scalars(jobs.order_by(*order).offset(f.offset).limit(f.limit)))
 
     def count(self, f: JobFilters) -> int:
@@ -141,9 +141,6 @@ class JobRepository:
         lists = self.db.scalars(select(Job.technical_skills).where(Job.is_active))
         return Counter(skill for skills in lists for skill in skills or [])
 
-    def distinct(self, column) -> list[str]:
-        return list(self.db.scalars(select(column).where(Job.is_active, column != "").distinct().order_by(column)))
-
     def to_score(
         self, f: JobFilters, max_years: float | None, embedding: list[float] | None, since: datetime | None = None
     ) -> list[JobToScore]:
@@ -173,6 +170,11 @@ class JobRepository:
             for job_id, skills, years, posted, vector_key, last
             in self.db.execute(jobs.order_by(*_NEWEST_FIRST).limit(MAX_SCORED))
         ]
+
+
+def _short(jobs: Select[tuple[Job]]) -> Select[tuple[Job]]:
+    """Leaves the long columns in the database: no list shows them."""
+    return jobs.options(defer(Job.description, raiseload=True), defer(Job.embedding, raiseload=True))
 
 
 def _in_utc(moment: datetime) -> datetime:

@@ -7,7 +7,7 @@ from app.core.exceptions import NotFoundError
 from app.domains.jobs.filters import JobFilters, JobSearch
 from app.domains.jobs.models import Job
 from app.domains.jobs.repository import JobRepository
-from app.domains.jobs.schemas import JobDetail, JobSearchResponse, PlaceOption, SearchOptions
+from app.domains.jobs.schemas import JobSearchResponse, JobSummary, PlaceOption, SearchOptions
 from app.services.places import other_names
 from app.services.roles import taxonomy_order
 
@@ -37,7 +37,7 @@ class JobService:
         return job
 
     def search(self, search: JobSearch) -> JobSearchResponse:
-        jobs = [JobDetail.model_validate(job) for job in self.repo.search(search)]
+        jobs = [JobSummary.model_validate(job) for job in self.repo.search(search)]
         if not search.include_facets:
             return JobSearchResponse(total=self.repo.count(search), jobs=jobs)
         total, facets = self.repo.count_values(search)
@@ -64,6 +64,4 @@ class JobService:
             roles=taxonomy_order(list(counts.roles)),
             work_models=sorted(counts.work_model),
             job_types=sorted(counts.job_types),
-            locations=self.repo.distinct(Job.location),
-            titles=self.repo.distinct(Job.title),
         )

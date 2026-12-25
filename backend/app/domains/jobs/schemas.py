@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, computed_field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 
 class JobSummary(BaseModel):
@@ -70,22 +70,10 @@ class FacetCounts(BaseModel):
     experience: dict[str, int] = {}  # years → jobs, and "unknown"
     posted_within: dict[str, int] = {}
 
-    # For the website until December 2026. Remove both once that version is gone.
-    industries: dict[str, int] = {}
-
-    @computed_field
-    @property
-    def experience_ranges(self) -> dict[str, int]:
-        ranges = {"0-2 years": (0, 2), "3-5 years": (3, 5), "6-8 years": (6, 8), "9+ years": (9, 99)}
-        return {
-            name: sum(jobs for years, jobs in self.experience.items() if years.isdigit() and low <= int(years) <= high)
-            for name, (low, high) in ranges.items()
-        }
-
 
 class JobSearchResponse(BaseModel):
     total: int
-    jobs: list[JobDetail]  # JobSummary is enough once the website of December 2026 is gone
+    jobs: list[JobSummary]
     facets: FacetCounts | None = None
 
 
@@ -106,9 +94,3 @@ class SearchOptions(BaseModel):
     roles: list[str]
     work_models: list[str]
     job_types: list[str]
-
-    # For the website until December 2026. Remove them once that version is gone.
-    locations: list[str] = []
-    countries: list[str] = ["India", "Remote"]
-    industries: list[str] = []
-    titles: list[str] = []

@@ -3,17 +3,9 @@
 Search, matches and alerts share this one model, so none of them can forget a
 filter. In a web address, lists repeat their name: ``?location=Pune&location=Remote``.
 """
-import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
-from pydantic import (
-    AfterValidator,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StringConstraints,
-    model_validator,
-)
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 # Postgres can't store or look for a zero character.
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200, pattern=r"^[^\x00]*$")]
@@ -62,25 +54,7 @@ class JobFilters(BaseModel):
         return ", ".join(part for part in parts if part)
 
 
-class PreviousWebsite(JobFilters):
-    """Also understands how the website asked until December 2026: other names for
-    two filters, and lists joined with commas. Remove it once that version is gone."""
-
-    @model_validator(mode="before")
-    @classmethod
-    def _translate(cls, data: dict[str, Any]) -> dict[str, Any]:
-        data = dict(data)
-        data.pop("industry", None)  # no source ever said it, so no job had one
-        for old, new in {"title_keyword": "q", "max_experience": "experience_max"}.items():
-            if old in data:
-                data[new] = data.pop(old)
-        for name in ("location", "roles", "sources", "companies"):
-            if len(data.get(name) or []) == 1:  # "Delhi, India,Pune": places keep their own comma and space
-                data[name] = re.split(r",(?! )", data[name][0])
-        return data
-
-
-class JobSearch(PreviousWebsite):
+class JobSearch(JobFilters):
     """``GET /api/jobs/search``"""
 
     sort_by: Literal["date", "relevance", "salary"] = "date"

@@ -3,11 +3,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.domains.jobs.filters import PreviousWebsite
-from app.domains.jobs.schemas import JobDetail
+from app.domains.jobs.filters import JobFilters
+from app.domains.jobs.schemas import JobSummary
 
 
-class MatchSearch(PreviousWebsite):
+class MatchSearch(JobFilters):
     """``GET /api/jobs/eligible``"""
 
     resume_id: uuid.UUID
@@ -21,10 +21,9 @@ class MatchedSkillDetail(BaseModel):
     found_in_resume: bool
 
 
-class EligibleJob(JobDetail):  # JobSummary is enough once the website of December 2026 is gone
+class EligibleJob(JobSummary):
     """A job and how well it fits."""
 
-    job_id: uuid.UUID
     match_score: float
     # How close the texts are, in percent. null when we can't tell yet.
     semantic_similarity: float | None

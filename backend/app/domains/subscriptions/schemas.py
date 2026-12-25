@@ -38,8 +38,6 @@ class SubscriptionResponse(BaseModel):
     confirmed: bool
     last_run_at: datetime | None = None
     created_at: datetime
-    # Only running alerts are listed; the previous website still looks at this.
-    is_active: bool = True
 
 
 class SubscriptionCreated(SubscriptionResponse):

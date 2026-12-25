@@ -58,7 +58,7 @@ def create_app() -> FastAPI:
     # The last one added runs first, so CORS also covers what the others answer.
     app.add_middleware(ServerErrorMiddleware)
     app.add_middleware(SecurityHeadersMiddleware, https_only=settings.ENVIRONMENT != "local")
-    # Job lists with descriptions are the largest thing on the wire.
+    # Lists of jobs become about four times smaller.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,

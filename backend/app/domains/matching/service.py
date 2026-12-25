@@ -15,7 +15,7 @@ from app.core.config import get_settings
 from app.domains.jobs.filters import JobFilters
 from app.domains.jobs.models import Job
 from app.domains.jobs.repository import JobRepository, JobToScore
-from app.domains.jobs.schemas import JobDetail
+from app.domains.jobs.schemas import JobSummary
 from app.domains.matching import vectors
 from app.domains.matching.schemas import EligibleJob, EligibleJobsResponse, MatchedSkillDetail
 from app.domains.resumes.models import Resume
@@ -169,7 +169,7 @@ class MatchingService:
         )
 
     def with_jobs(self, ranking: Ranking) -> list[tuple[Job, MatchResult]]:
-        """Load the full jobs for (a part of) a ranking."""
+        """Load the jobs for (a part of) a ranking."""
         jobs = self.jobs.by_ids(job_id for job_id, _ in ranking)
         return [(jobs[job_id], result) for job_id, result in ranking if job_id in jobs]
 
@@ -182,7 +182,7 @@ class MatchingService:
             candidate_experience_years=Person.from_profile(resume.parsed_data).years,
             total_eligible=len(ranking),
             eligible_jobs=[
-                EligibleJob(job_id=job.id, **JobDetail.model_validate(job).model_dump(), **vars(result))
+                EligibleJob(**JobSummary.model_validate(job).model_dump(), **vars(result))
                 for job, result in self.with_jobs(ranking[offset:offset + limit])
             ],
         )

@@ -147,7 +147,6 @@ def test_each_choice_is_counted_as_if_its_own_filter_were_empty(search, add_jobs
     assert counts["experience"] == {"2": 3}
     everything = search()["facets"]
     assert everything["experience"] == {"2": 3, "7": 4, "unknown": 3}
-    assert everything["experience_ranges"] == {"0-2 years": 3, "3-5 years": 0, "6-8 years": 4, "9+ years": 0}
 
 
 def test_the_count_can_be_asked_for_alone(search, add_jobs):

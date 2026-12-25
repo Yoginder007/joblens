@@ -95,21 +95,9 @@ def test_the_preview_and_the_result_count_the_same_jobs(client, matches, add_job
     assert matches(**filters)["total_eligible"] == preview
 
 
-def test_the_previous_website_still_works(matches, client, add_jobs):
-    """It is still open in some browsers for a while after an update."""
-    add_jobs(2, title="Python Engineer", location="Delhi, India", required_experience_years=2, description="x")
-    add_jobs(
-        3, title="Go Engineer", role_category="Data", required_experience_years=5, location="Pune, India", description="x",
-        technical_skills=["Go"],
-    )
-    assert matches(title_keyword="python", max_experience=3)["total_eligible"] == 2
-    assert matches(roles="Backend,Data", sources="Acme,Other")["total_eligible"] == 5
-    assert client.get("/api/jobs/search?location=Delhi, India,Pune, India&industry=Tech").json()["total"] == 5
-
-
 @pytest.mark.parametrize("query", [
     "posted_within_days=999999999", "posted_within_days=0", "limit=99999999999999999999", "offset=99999999999999999999",
-    "experience_min=99999999999999999999", "experience_max=-1", "sort_by=banana", "q=%00", "locaton=Pune",
+    "experience_min=99999999999999999999", "experience_max=-1", "sort_by=banana", "q=%00", "locaton=Pune", "max_experience=3",
     "q=" + "x" * 201, "salary_min=99999999999999999999",
 ])
 def test_impossible_values_are_refused(client, query):
