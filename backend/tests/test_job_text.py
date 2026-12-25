@@ -1,4 +1,6 @@
 """What we read from the text of a posting. The sentences are from real ones."""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from app.services.job_text import about_the_work, clip, job_type, posted_date, required_years, strip_html, work_model
@@ -80,15 +82,23 @@ def test_job_type(stated, title, expected):
     ("2026-09-16T09:11:57-04:00", "2026-09-16T13:11:57+00:00"),  # Greenhouse
     (1757916149833, "2025-09-15T06:02:29.833000+00:00"),         # Lever
     ("December 24, 2025", "2025-12-24T00:00:00+00:00"),          # Amazon
-    ("2026-10-01T08:00:00Z", "2026-10-01T08:00:00+00:00"),       # Adzuna
+    ("2026-10-01T08:00:00Z", "2026-10-01T08:00:00+00:00"),       # Apify
     ("30+ days ago", None),
     ("2999-01-01", None),
+    ("0001-01-01T00:00:00+05:30", None),
     ("", None),
     (None, None),
 ])
 def test_posted_date(raw, expected):
     parsed = posted_date(raw)
     assert (parsed.isoformat() if parsed else None) == expected
+
+
+def test_a_date_in_another_time_zone():
+    india = timezone(timedelta(hours=5, minutes=30))
+    assert posted_date("2026-10-01T08:00:00", india).isoformat() == "2026-10-01T02:30:00+00:00"
+    now = datetime.now(timezone.utc)
+    assert now <= posted_date((now + timedelta(hours=5)).isoformat()) < now + timedelta(minutes=1)  # not in the future
 
 
 def test_only_the_part_about_the_work_is_compared():

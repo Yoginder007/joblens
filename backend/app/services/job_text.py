@@ -5,7 +5,7 @@ doesn't say stays None, and the site shows it as "not stated".
 """
 import html
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
 
 # Long enough for a full posting; it only guards against runaway pages.
@@ -138,12 +138,14 @@ def job_type(stated: str | None, title: str = "") -> str | None:
     return None
 
 
-def posted_date(raw: Any) -> datetime | None:
+def posted_date(raw: Any, zone: tzinfo = timezone.utc) -> datetime | None:
     """A source's publish date as an aware UTC datetime, or None if unusable.
 
     Accepts ISO strings (Greenhouse, Adzuna, Apify), epoch seconds/milliseconds
     (Lever) and "December 24, 2026" (Amazon). Relative text ("30+ days ago") and
     future dates return None — unknown beats a made-up date.
+
+    ``zone`` is for dates that don't name theirs.
     """
     if not raw or isinstance(raw, bool):
         return None
@@ -156,13 +158,12 @@ def posted_date(raw: Any) -> datetime | None:
                 parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
             except ValueError:
                 parsed = datetime.strptime(text, "%B %d, %Y")
+        parsed = (parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)).astimezone(timezone.utc)
     except (ValueError, OverflowError, OSError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    parsed = parsed.astimezone(timezone.utc)
-    # A day of slack covers date-only values from time zones ahead of UTC.
-    return None if parsed > datetime.now(timezone.utc) + timedelta(days=1) else parsed
+    # Where it is tomorrow already, a date can be some hours ahead. That job came in just now.
+    now = datetime.now(timezone.utc)
+    return min(parsed, now) if parsed < now + timedelta(days=1) else None
 
 
 # ── The part about the work ──────────────────────────────────────────────────

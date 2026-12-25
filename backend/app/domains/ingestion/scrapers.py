@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import timedelta, timezone
 from typing import Any
 
 import httpx
@@ -224,10 +225,18 @@ def _found_in(country: str, location: Any) -> str:
     return f"{location}, {INDIA}" if location else INDIA
 
 
+def _company(name: Any) -> str:
+    name = _line(name)
+    return name if name.lower() not in ("", "unknown") else "Company not named"
+
+
 _ADZUNA_PAGE = 50
 _ADZUNA_PAGES = 4
 _CURRENCY = {"in": "INR", "us": "USD", "gb": "GBP", "ca": "CAD", "au": "AUD", "sg": "SGD", "de": "EUR", "fr": "EUR"}
 _COUNTRY = {"in": INDIA}
+# Adzuna marks its times as UTC, but jobs in India were "posted" up to five hours after we
+# had read them. It is the time in India.
+_CLOCK = {"in": timezone(timedelta(hours=5, minutes=30))}
 
 
 def _adzuna(portal: Portal) -> Reading:
@@ -247,13 +256,15 @@ def _adzuna(portal: Portal) -> Reading:
         low, high = (_pay(job.get(name)) if stated else None for name in ("salary_min", "salary_max"))
         return JobCreate(
             source_id=f"ADZ-{_id(job['id'])}", title=_line(strip_html(job["title"])),
-            company=_line((job.get("company") or {}).get("display_name")) or "Company not named",
+            company=_company((job.get("company") or {}).get("display_name")),
             job_url=job["redirect_url"],
             location=_found_in(_COUNTRY.get(settings.ADZUNA_COUNTRY, ""), (job.get("location") or {}).get("display_name")),
             description=job.get("description") or "",
             job_type=f"{job.get('contract_type') or ''} {job.get('contract_time') or ''}",
             salary_min=low, salary_max=high, salary_currency=_CURRENCY.get(settings.ADZUNA_COUNTRY) if low or high else None,
-            posted_date=posted_date(job.get("created")),
+            posted_date=posted_date(
+                str(job.get("created") or "").removesuffix("Z"), _CLOCK.get(settings.ADZUNA_COUNTRY, timezone.utc)
+            ),
         )
 
     # If the very first search fails, Adzuna can't be reached at all: let that error through.
@@ -353,7 +364,7 @@ def _apify_job(item: dict, prefix: str) -> JobCreate:
     low, high = _pay(item.get("salaryMin") or pay.get("min")), _pay(item.get("salaryMax") or pay.get("max"))
     currency = str(item.get("salaryCurrency") or pay.get("currency") or "")
     return JobCreate(
-        source_id=f"{prefix}-{own_id}", title=_line(value("title")), company=_line(value("company")) or "Company not named",
+        source_id=f"{prefix}-{own_id}", title=_line(value("title")), company=_company(value("company")),
         job_url=link, location=_found_in(get_settings().APIFY_SEARCH_LOCATION, value("location")),
         description=str(value("text") or ""),
         work_model="remote" if value("model") is True else value("model"), job_type=value("type"),

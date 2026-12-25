@@ -180,15 +180,16 @@ def test_adzuna(adzuna):
     adzuna["search/1"] = {"results": [
         _adzuna_job(1, salary_min=600000, salary_max=900000.0, salary_is_predicted="0", contract_time="full_time"),
         _adzuna_job(2, salary_min=600000, salary_max=600000, salary_is_predicted="1", location={"display_name": "Tambaram"}),
-        _adzuna_job(3, company={}, location={}),
+        _adzuna_job(3, company={}, location={}), _adzuna_job(4, company={"display_name": "Unknown"}),
     ]}
     adzuna["/search/"] = {"results": []}
-    first, second, third = read(PORTALS["Adzuna"]).jobs  # also found by company, but each only once
+    first, second, third, fourth = read(PORTALS["Adzuna"]).jobs  # also found by company, but each only once
     assert (first.source_id, first.title, first.location) == ("ADZ-1", "Python Developer", "Koramangala, Bangalore")
     assert (first.salary_min, first.salary_max, first.salary_currency) == (600000, 900000, "INR")
     assert (second.salary_min, second.salary_currency) == (None, None)  # Adzuna's own estimate
     assert (second.location, third.location) == ("Tambaram, India", "India")  # the search was for India
-    assert third.company == "Company not named"
+    assert third.company == fourth.company == "Company not named"
+    assert first.posted_date.isoformat() == "2026-10-01T02:30:00+00:00"  # 08:00 in India
 
 
 def test_adzuna_keeps_what_it_has_when_a_search_fails(adzuna):
