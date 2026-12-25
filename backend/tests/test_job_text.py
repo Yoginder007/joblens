@@ -30,11 +30,17 @@ def test_long_texts_are_cut_between_words():
     ("4+ years of professional experience required.\nNice to have: 7+ years with Kubernetes", 4),
     ("6 months to 1 year of experience", 0),
     ("18+ years of experience in software engineering", 18),
+    # Years of education aren't years of experience
+    ("Minimum 5 year(s) of experience is required Educational Qualification : 15 years full time education", 5),
+    ("3+ years of experience and 16 years of regular full-time education", 3),
+    ("A 15 years full time education is required", None),
+    ("6 years of experience in education technology", 6),
     # Not about the person
     ("We have grown for 10 years and are 500 people.", None),
     ("In the last 5 years we doubled our team.", None),
     ("Our founders have 40 years of combined experience.", None),
     ("You must be at least 18 years old.", None),
+    ("You modernize a 15+ year-old platform.\n- 3+ years of professional software development experience", 3),
     ("Bachelor's degree or a 4 year degree program", None),
     ("We ship every day.", None),
     ("", None),

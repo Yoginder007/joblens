@@ -47,7 +47,9 @@ _YEARS = re.compile(
     r"(?<![\d.,$₹€£/-])(\d{1,2})(?:\.\d+)?\s*(?:\(\d{1,2}\))?\s*\+?\s*"
     r"(?:(?:-|–|—|to)\s*\d{1,2}(?:\.\d+)?\s*\+?\s*)?"
     r"(?:plus|or more|full|minimum)?\s*(?:years?|yrs?|yoe)\b"
-    r"(?!\s*(?:old|of age|ago|back|degree|college|diploma|program|course|in business|in a row|from now))"
+    r"(?!-old|\s*(?:old|of age|ago|back|degree|college|diploma|program|course|in business|in a row|from now))"
+    # In India a degree is often "15 years full time education".
+    r"(?!(?:\(s\))?[\s'’]*(?:(?:of|full|time|regular|formal|continuous|academic)[\s-]+)*(?:education|schooling|stud(?:y|ies))\b)"
 )
 # Said about a period or an age: "in the last 5 years", "in over 20 years", "every 2 years".
 _A_PERIOD = re.compile(
