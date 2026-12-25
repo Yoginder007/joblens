@@ -8,6 +8,8 @@ on:
 permissions:
   contents: read
 
+# Vercel waits for both jobs by their names (DEPLOY.md, step 5). After renaming one, choose it
+# there again: otherwise no new version of the site goes live.
 jobs:
   backend:
     name: Backend tests (SQLite and Postgres)

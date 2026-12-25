@@ -107,9 +107,9 @@ Keep commits focused; describe the *why* in the body when non-obvious.
 
 ## Branching
 
-A push to `main` goes live. Render waits until the checks have passed, Vercel only when it
-is told to ([DEPLOY.md](DEPLOY.md#5-finishing-touches)). To run them first, push the same
-commits to a `check/…` branch, and to `main` once they are green:
+A push to `main` goes live as soon as the checks have passed, with Render and Vercel set up
+as in [DEPLOY.md](DEPLOY.md#5-finishing-touches). To run them first, push the same commits
+to a `check/…` branch, and to `main` once they are green:
 
 ```bash
 git push origin HEAD:check/my-change

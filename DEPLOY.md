@@ -85,6 +85,8 @@ Keep that connection string for step 2.
 - **Only tested versions go live.** Render: **Settings → Auto-Deploy → After CI Checks Pass**
   (`render.yaml` sets it for a new service). Vercel: **Settings → Build and Deployment →
   Deployment Checks → Add Checks → GitHub**, and choose both jobs of the "CI" workflow.
+  It knows them by name, so choose a job again after renaming it. In an emergency,
+  **Force Promote** on a deployment's page puts it live without the checks.
 
 ## 6. Keeping the free instance warm (optional)
 
