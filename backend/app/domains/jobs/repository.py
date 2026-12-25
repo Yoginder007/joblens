@@ -28,7 +28,7 @@ from app.domains.jobs.models import Job, JobPlace
 from app.domains.jobs.schemas import FacetCounts
 from app.services.embedding import cosine_similarity, is_usable
 from app.services.places import places_meant_by
-from app.services.skills import extract_skills
+from app.services.skills import extract_skills, split_search
 
 # Most jobs that are scored for one person at a time, newest first. Far above today's
 # number; it only keeps a much longer list from filling the memory.
@@ -68,8 +68,8 @@ class JobRepository:
         order = _NEWEST_FIRST
         if f.sort_by == "salary":
             order = (Job.salary_max.desc().nullslast(), *_NEWEST_FIRST)
-        elif f.sort_by == "relevance" and (words := _words(f.q)):
-            in_title = sum(case((_contains(Job.title, word), 1), else_=0) for word in words)
+        elif f.sort_by == "relevance" and (terms := _terms(f.q)):
+            in_title = sum(case((_says(Job.title, *term), 1), else_=0) for term in terms)
             order = (in_title.desc(), *_NEWEST_FIRST)
         jobs = _short(select(Job).where(Job.is_active, *_conditions(f).values()))
         return list(self.db.scalars(jobs.order_by(*order).offset(f.offset).limit(f.limit)))
@@ -186,8 +186,8 @@ def _in_utc(moment: datetime) -> datetime:
 def _conditions(f: JobFilters) -> dict[str, ColumnElement[bool]]:
     """The filters that are set, each under its own name."""
     found: dict[str, ColumnElement[bool]] = {}
-    if words := _words(f.q):
-        found["q"] = and_(*[_mentions(word) for word in words])
+    if terms := _terms(f.q):
+        found["q"] = and_(*[_mentions(*term) for term in terms])
     if f.location:
         found["location"] = or_(*[_is_in(place) for place in f.location])
     if f.work_model:
@@ -226,27 +226,33 @@ def _is_in(place: str) -> ColumnElement[bool]:
 _SPLIT_WORDS = re.compile(r"\b(front|back|full)[ -]?(end|stack)\b")
 
 
-def _words(q: str | None) -> list[str]:
-    """What has to appear in a job, each as a pattern: "Full Stack APIs" → full[ -]?stack, api."""
-    words = _SPLIT_WORDS.sub(r"\1_\2", (q or "").lower()).split()
-    patterns = []
-    for word in words:
-        if re.search(r"\w", word):
-            word = re.sub(r"(?<=[a-z]{3})(?<!s)s$", "", word)  # "APIs" also finds "API" …
-            patterns.append(re.escape(word).replace("_", "[ -]?"))
-    return patterns
+def _terms(q: str | None) -> list[tuple[str, str | None]]:
+    """What has to appear in a job: words, and names of skills with their skill."""
+    return split_search(_SPLIT_WORDS.sub(r"\1_\2", (q or "").lower()))
 
 
-def _contains(column, word: str) -> ColumnElement[bool]:
-    """As a whole word: "java" isn't in "JavaScript", nor "go" in "Google"."""
-    plural = "(s|es)?" if re.search(r"[a-z]{3}$", word) else ""  # … and "API" finds "APIs"
-    left = "(^|[^a-z0-9+#])" if re.match(r"[a-z0-9]", word) else ""
-    right = "([^a-z0-9+#]|$)" if re.search(r"[a-z0-9+#]$", word) else ""
-    return func.lower(column).regexp_match(f"{left}{word}{plural}{right}")
-
-
-def _mentions(word: str) -> ColumnElement[bool]:
-    text = Job.title + " " + Job.company + "\n" + Job.description
+def _mentions(typed: str, skill: str | None) -> ColumnElement[bool]:
+    in_text = _says(Job.title + " " + Job.company + "\n" + Job.description, typed, skill)
+    if skill is None:
+        return in_text
     # "postgres" also finds the jobs that say "PostgreSQL".
-    skills = [cast(Job.technical_skills, Text).contains(f'"{skill}"', autoescape=True) for skill in extract_skills(word)]
-    return or_(_contains(text, word), *skills)
+    return or_(cast(Job.technical_skills, Text).contains(f'"{skill}"', autoescape=True), in_text)
+
+
+def _says(column, typed: str, skill: str | None) -> ColumnElement[bool]:
+    if skill and skill not in extract_skills(typed):
+        # In small letters it is an everyday word, like "go" or "rest", so capitals decide.
+        # And "Go-to-market" is another word.
+        names = (skill, typed.capitalize(), typed.upper())
+        return column.regexp_match("|".join(_whole_words(re.escape(name), "(?!-)") for name in names))
+    typed = re.sub(r"(?<=[a-z]{3})(?<!s)s$", "", typed)  # "APIs" also finds "API" …
+    plural = "(s|es)?" if re.search(r"[a-z]{3}$", typed) else ""  # … and "API" finds "APIs"
+    words = re.escape(typed).replace(r"\ ", r"[\s/-]+").replace("_", "[ -]?")  # full_stack, see above
+    return func.lower(column).regexp_match(_whole_words(words, plural))
+
+
+def _whole_words(pattern: str, ending: str) -> str:
+    """"java" isn't in "JavaScript"."""
+    left = "(^|[^A-Za-z0-9+#])" if re.match(r"[A-Za-z0-9]", pattern) else ""
+    right = "([^A-Za-z0-9+#]|$)" if re.search(r"[A-Za-z0-9+#]$", pattern) else ""
+    return f"{left}{pattern}{ending}{right}"

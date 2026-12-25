@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.domains.jobs.service import forget_options
+from app.services.skills import extract_skills
 
 NOW = datetime.now(timezone.utc)
 
@@ -40,8 +41,12 @@ def _titles(answer: dict) -> list[str]:
     ("engineer acme", {"Java"}),  # the company counts, too
     ("100%", {"Percent"}),
     ("- & (.*)[", {"all"}),  # nothing to look for
-    ("a(.*)[", set()),
+    ("a.*b", set()),
     ("under_score", set()),
+    # Commas, slashes and quotes only separate.
+    ("Kafka, APIs", {"APIs"}),
+    ("kafka/api", {"APIs"}),
+    ('"kafka" (api).', {"APIs"}),
 ])
 def test_words_are_found_as_whole_words(search, add_jobs, typed, found):
     texts = {
@@ -55,6 +60,38 @@ def test_words_are_found_as_whole_words(search, add_jobs, typed, found):
             company="Acme" if title == "Java" else "Other",
         )
     found = set(texts) if found == {"all"} else found
+    assert set(_titles(search(q=typed, limit=50))) == found
+
+
+@pytest.mark.parametrize("typed, found", [
+    # All names of a skill find the same jobs.
+    ("kubernetes", {"K8s"}),
+    ("k8s engineer", {"K8s"}),
+    ("node.js", {"NodeJS"}),
+    ("C# / .NET", {"C#", ".NET"}),
+    ("dotnet", {"C#", ".NET"}),
+    ("machine learning", {"ML"}),
+    ("Spring Boot/Kafka", {"Spring"}),
+    ("amazon web services", {"AWS"}),
+    # A name of several words has to stand together.
+    ("distributed systems", {"Distributed"}),
+    # Everyday words only count when they are written like a name.
+    ("go", {"Go"}),
+    ("golang", {"Go"}),
+    ("rest", {"REST"}),
+    # A company, not the skill "Git"
+    ("gitlab", {"GitLab"}),
+    ("git", {"Git"}),
+])
+def test_skills_are_found_by_all_their_names(search, add_jobs, typed, found):
+    texts = {
+        "K8s": "K8s engineer", "NodeJS": "NodeJS", "C#": "Clean C# code", ".NET": "ASP.NET", "ML": "ML engineer",
+        "Spring": "Springboot and Kafka", "AWS": "AWS", "Distributed": "Build distributed systems.",
+        "Apart": "A distributed team that knows our systems", "Go": "Services in Go", "Verb": "Be the go-to person, and rest well",
+        "REST": "REST APIs", "Git": "Git", "GitLab": "Join us",
+    }
+    for title, text in texts.items():
+        add_jobs(1, title=title, description=text, technical_skills=extract_skills(text), company="GitLab" if title == "GitLab" else "Acme")
     assert set(_titles(search(q=typed, limit=50))) == found
 
 

@@ -116,7 +116,7 @@ _SKILLS = (
     _Skill("Prometheus", _CLOUD),
     _Skill("Grafana", _CLOUD),
     _Skill("Linux", _CLOUD, ("unix",)),
-    _Skill("Git", _CLOUD, ("github", "gitlab", "version control"), r"(?i:git)"),
+    _Skill("Git", _CLOUD, ("version control",), r"(?i:git)"),
     _Skill("Microservices", _CLOUD, ("microservice", "micro services", "micro-services")),
     _Skill("Distributed Systems", _CLOUD, ("distributed system", "distributed computing")),
 
@@ -141,6 +141,10 @@ _SKILLS = (
 
 _GROUP_OF = {skill.name: skill.group for skill in _SKILLS}
 _NAME_OF = {spelling.lower(): skill.name for skill in _SKILLS for spelling in (skill.name, *skill.other_names)}
+_MOST_WORDS = max(name.count(" ") + 1 for name in _NAME_OF)
+# Whoever lists one of these has the skill. But they are no other names for it: a search
+# for "GitLab" means the company.
+_ALSO_SHOWS = {"github": "Git", "gitlab": "Git"}
 
 
 def _in_text(skill: _Skill) -> re.Pattern[str]:
@@ -158,11 +162,15 @@ _TO_FIND = tuple(
 )
 
 
+def _skill_named(name: str) -> str | None:
+    spelling = " ".join(name.lower().split())
+    return _NAME_OF.get(spelling) or _NAME_OF.get(" ".join(re.sub(r"[._/\-]", " ", spelling).split()))
+
+
 def normalize_skill(skill: str) -> str:
     """The one spelling of a skill. An unknown one stays as it was written."""
     written = " ".join(str(skill).split())
-    spelling = written.lower()
-    return _NAME_OF.get(spelling) or _NAME_OF.get(re.sub(r"[._/\-]+", " ", spelling).strip()) or written
+    return _skill_named(written) or _ALSO_SHOWS.get(written.lower()) or written
 
 
 def normalize_skills(skills: Iterable[str] | None) -> list[str]:
@@ -188,6 +196,29 @@ def extract_skills(text: str, leave_out: str = "") -> list[str]:
         if match := pattern.search(text):
             found.append((match.start(), name))
     return [name for _, name in sorted(found)]
+
+
+def split_search(typed: str) -> list[tuple[str, str | None]]:
+    """What somebody looks for, cut into single words and names of skills.
+
+    "Senior Spring Boot/k8s role" → [("senior", None), ("spring boot", "Spring Boot"),
+    ("k8s", "Kubernetes"), ("role", None)]
+    """
+    words = []
+    for word in re.split(r"[\s,;|()\"“”]+", typed.lower()):
+        word = word.rstrip(".:!?")
+        words += [word] if _skill_named(word) else word.split("/")  # "CI/CD" stays together
+    words = [word for word in words if re.search(r"\w", word)]
+
+    parts = []
+    while words:
+        for length in range(min(_MOST_WORDS, len(words)), 0, -1):
+            name = " ".join(words[:length])
+            if skill := _skill_named(name):
+                break
+        parts.append((name, skill))
+        del words[:length]
+    return parts
 
 
 def group_skills(skills: Iterable[str]) -> list[dict]:
