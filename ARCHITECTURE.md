@@ -17,7 +17,7 @@ decisions, trade-offs, and the data flow end to end.
                                               │ PostgreSQL + pgvector (Neon) │
                                               │ exact vector distances       │
                                               └─────────────────────────────┘
-        External job sources ───▶ ingestion ───▶ jobs table (+ embeddings)
+        External job sources ───▶ refresh ───▶ jobs table (+ vectors)
         (Greenhouse · Lever · Amazon · Adzuna · LinkedIn/Indeed via Apify)
 ```
 
@@ -67,21 +67,36 @@ Routers never write SQL; services never parse HTTP.
 ## 3. The matching engine
 
 `app/domains/matching/service.py::calculate_match` is a **pure function**
-(no DB, no I/O) — trivially unit-testable.
+(no DB, no I/O), so every rule below has a plain unit test.
 
 ```
-Pass 1 — Hard filter:  candidate_years >= job.required_experience   (else rejected)
-Pass 2 — Score:
-   semantic      = cosine(resume_vec, job_vec) mapped to 0–100
-   skill_overlap = |matched canonical skills| / |required canonical skills| × 100
-   Smart Match   = 0.6 × semantic + 0.4 × skill_overlap
-   Direct Filter = skill_overlap            (semantic dropped on purpose)
+Left out:       jobs that ask for more than one year above the person's experience
+Skills part:    (matched × 100 + 30) / (named by the job + 1)
+Text part:      similarity of résumé and job, from "unrelated" = 0 to "ideal" = 100
+Smart Match:    0.6 × text + 0.4 × skills       Direct Filter: skills only
+Then:           × 0.9   up to one year short of what the job asks for
+                × 0.95  when the years of the job or the person aren't known
+                × 0.9   posted over three months ago
 ```
 
-**Alias-aware skills** (`app/services/skills.py`): both résumé and job skills are
-normalized to canonical tokens via a curated synonym map, so `JS`, `javascript`,
-and `java script` collapse to one skill before overlap is computed. Results carry
-canonical display names and a generated "why matched" explanation.
+**What isn't known counts a little, not fully and not zero.** The extra 30 in the skills
+part means that five matches out of five say more than one out of one, and that a job
+without any skill in its text lands between good and bad ones. A job whose vector is still
+missing gets 30 for its text.
+
+**The text part is measured.** Every model has its own numbers: with some, even a cook and
+a software job are 50 % similar. So `matching/vectors.py` compares a sample of our jobs
+with résumés from other professions and with ones that fit perfectly, once a month, and
+puts every similarity between those two ends.
+
+**Vectors renew themselves.** `vector_key` stores the model and the text a vector was made
+from. When either changes, the vector is made again after the next refresh or server start.
+Vectors of different models are never compared.
+
+**One spelling for each skill** (`app/services/skills.py`): `JS`, `javascript` and
+`java script` are the same skill in résumés, jobs and the search. Everyday words that are
+also names (Go, Spring, Spark, REST) only count where the text around them is technical.
+Each result explains its score in a sentence.
 
 **One ranking for everything.** `MatchingService.rank` serves both match modes and the
 job alerts: filter, score *every* job that passes, sort, then cut. Postgres computes
@@ -119,29 +134,38 @@ memory, time, pages and text: a harmful file only stops itself, not the server.
 an existing record: each visit gets a new one. Only a password, or the token of
 that very visit, does.
 
-## 5. Ingestion
+## 5. The refresh
 
-`app/domains/ingestion/` fetches from multiple providers behind one normalized
-schema, selected per portal by an `ats` key in a single registry and split into
-two **cost tiers**:
+`app/domains/ingestion/` keeps the jobs up to date:
 
-- **Free (refreshed daily):** Greenhouse & Lever public board APIs, Amazon
-  search.json (queried per major city for coverage), the Adzuna aggregator
-  (skipped when keys are unset). Companies without a public API are not faked:
-  their openings appear only when an aggregator returns them.
-- **Paid (refreshed weekly):** LinkedIn and Indeed via **Apify** pay-per-result
-  actors. These are throttled in-app — a `scrape_runs` ledger guards them to one
-  run per 7 days (override with `force`) and `APIFY_MAX_ITEMS` caps results
-  billed per run. The GitHub Actions cron drives the free tier nightly and the
-  paid tier weekly.
+```
+portals.py    the list of sources: company boards (Greenhouse, Lever, Amazon) and search
+              engines (Adzuna; LinkedIn and Indeed through Apify, paid for each search)
+scrapers.py   reads a source and translates its answer into one form
+facts.py      what we find in a posting: role, skills, years, work model, places, summary
+service.py    starts a refresh, saves the jobs, closes the ones that are gone
+```
 
-A flexible field-mapper tolerates the differing JSON shapes the various actors
-return, and a stable `source_id` (provider id, or a hash of the apply URL) means
-re-ingestion upserts rather than duplicates.
+- **Nothing is made up.** What a posting doesn't say stays empty. A source that can't be
+  read raises an error; "no answer" is never taken for "no openings". Companies without a
+  public job list only appear when a search engine finds their jobs.
+- **One at a time.** Each refresh is a row in `scrape_runs`, and a unique index allows only
+  one that is running. The row is also the progress report, and it keeps the paid searches
+  a week apart. A refresh whose server was stopped is recognised by its silence.
+- **What is gone gets closed.** Jobs that are missing from a completely read company board
+  are closed at once. Search engines only show the newest jobs, so there a job is closed
+  after 30 days without a sign of it.
+- **Better rules reach all jobs.** Jobs that weren't seen today are read again with today's
+  rules at every refresh.
+- **Each job once.** A company's own board wins over the search engines, and the same
+  opening posted several times becomes one job.
+- **It looks after itself.** GitHub Actions starts the daily refresh. When that hasn't
+  happened for two days, the server starts one by itself the next time it wakes up.
 
-Upserts are **race-safe**: on Postgres, `INSERT … ON CONFLICT (source, source_id)
-DO UPDATE` keeps the catalogue idempotent under concurrent ingestion; SQLite uses
-a check-then-write equivalent — both behind one shared, dialect-aware `upsert()`.
+**Places** (`services/places.py`, table `job_places`): every job is filed under its cities
+in one spelling, plus `India` and `Remote`, so "Bangalore, Karnataka" and "Bengaluru /
+Pune" are both found with "bengaluru". The company boards list jobs from all over the
+world; only those in India are kept.
 
 ## 6. Job alerts
 
@@ -162,26 +186,26 @@ a check-then-write equivalent — both behind one shared, dialect-aware `upsert(
 ## 7. Schema ownership & migrations
 
 Alembic **owns** the Postgres schema (`backend/alembic/`). The first migration
-also runs `CREATE EXTENSION IF NOT EXISTS vector` and builds the HNSW index.
-Local SQLite dev bootstraps tables directly on startup — migrations are a
-Postgres concern only.
+also runs `CREATE EXTENSION IF NOT EXISTS vector`. A migration runs while the previous
+version still serves visitors, so it only adds or loosens things. Local SQLite dev
+bootstraps tables directly on startup — migrations are a Postgres concern only.
 
 ## 8. Notable trade-offs
 
 | Decision | Why | Trade-off |
 |----------|-----|-----------|
-| Gemini API embeddings in prod (`gemini-embedding-001`) | `sentence-transformers`+torch needs >512 MB; free tier has 512 MB — an HTTP call needs ~0 | Real semantic vectors with no local model: résumés embed as `RETRIEVAL_QUERY`, jobs as `RETRIEVAL_DOCUMENT`, MRL-truncated to 384 dims + re-normalised so the pgvector schema stays provider-agnostic. Provider switches re-vector everything via key-protected `POST /api/reembed` (batched, rate-limit-aware) |
-| Eager Celery in prod | avoids a paid Redis instance | no distributed worker pool in the demo (fine at demo scale); Beat schedules are driven by a GitHub Actions cron hitting key-protected `/api/maintenance/*` + background `/api/ingest` endpoints |
+| Gemini API embeddings in prod (`gemini-embedding-001`) | `sentence-transformers`+torch needs >512 MB; free tier has 512 MB — an HTTP call needs ~0 | Real semantic vectors with no local model: résumés embed as `RETRIEVAL_QUERY`, jobs as `RETRIEVAL_DOCUMENT`, MRL-truncated to 384 dims + re-normalised so the pgvector schema stays provider-agnostic. After a switch all vectors renew themselves, in batches that respect the free limits |
+| Eager Celery in prod | avoids a paid Redis instance | no distributed worker pool in the demo (fine at demo scale); a GitHub Actions timetable starts the refresh and the alerts through key-protected endpoints (`scripts/maintenance.py`) |
 | LLM résumé parsing (Gemini Flash, JSON-schema output) with regex fallback | structured extraction beats keyword regex on any layout | parsing degrades gracefully offline/over-quota — `parsed_data.parser` records which engine produced each result |
 | Dialect-aware types vs. two model sets | one source of truth for models | a thin custom `TypeDecorator` layer to maintain |
 | Login tokens in `localStorage`, one row per login | works across the two domains (Vercel, Render) without cookies; logins end after 30 days or on log-out | a script injected into the site could read the token, so the site sets a content policy |
 
 ## 9. Testing
 
-- **Backend:** `pytest` over the pure parts (matching, skills, URL parsing) and,
-  over HTTP, accounts, uploads, limits, alerts and the maintenance endpoints. Outside
-  services are replaced (alerts go to a small mail server inside the tests), so no
-  network, key or model is needed. The tests run on
+- **Backend:** `pytest` over the pure parts (score, skills, places, texts) and, over
+  HTTP, accounts, uploads, search, matches, the refresh and alerts. Outside services are
+  replaced (alerts go to a small mail server inside the tests), so no network, key or
+  model is needed. The tests run on
   SQLite, or on Postgres when `TEST_DATABASE_URL` is set; there they also run every
   migration on data as older versions left it.
 - **Frontend:** `npm run lint` + `npm run build` (type-checks the whole tree).

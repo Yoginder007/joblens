@@ -96,7 +96,13 @@ the same file again returns the résumé that is already there.
 ### `GET /api/resumes/{id}`  🔒
 Poll for status: `pending → processing → embedding → ready` (or `failed`, with a
 reason in `error` that can be shown to the person). When `ready`, includes
-`parsed_data` (experience, skills, title).
+`parsed_data` (title, years of experience, skills, summary). `parser` in it says who
+read the résumé: `gemini`, or `regex` when Gemini couldn't be reached and only simple
+rules were used.
+
+### `PATCH /api/resumes/{id}`  🔒
+`{ "total_years_experience": 4.5 }` corrects the years that were read from the résumé
+(0 to 40, or `null` for "not known"). They decide which jobs fit. Returns the résumé.
 
 ### `GET /api/resumes/{id}/stream`  🔒
 Server-Sent Events with the status until it is `ready` or `failed`: one connection
@@ -116,42 +122,48 @@ Deletes a résumé, everything read from it, and the alerts that use it. `204`.
 
 ### `GET /api/jobs/search`
 Search with filters. All are optional. A list repeats its name
-(`?location=Pune&location=Delhi, India`), and any one of its values has to fit.
+(`?location=Pune&location=Remote`), and any one of its values has to fit.
 An unknown parameter is refused with `422`, so a typo can't show unfiltered jobs.
 
 | param | type | notes |
 |-------|------|-------|
-| `q` | string | text in the title or description |
-| `location` | list | a **country** name stands for all its cities |
+| `q` | string | every word has to be in the title, company, skills or description, as a whole word: `java` doesn't find JavaScript, but `k8s` finds Kubernetes |
+| `location` | list | a place in any spelling (`Bangalore` and `Bengaluru` are the same), `India` or `Remote` |
 | `work_model` | string | `remote` · `hybrid` · `on-site` |
 | `job_type` | string | `full-time` · `part-time` · `contract` · `internship` |
-| `industry` | string | |
 | `roles` | list | role categories, e.g. `Backend` |
 | `sources` / `companies` | list | portals / employers |
 | `experience_min` / `experience_max` | int | years, 0–50 |
+| `experience_unknown` | bool | with one of the two above: also jobs that don't say how many years they ask for |
 | `posted_within_days` | int | 1–365; uses the source's posting date, or the first-listed date when there is none |
-| `salary_min` / `salary_max` | int | |
+| `salary_min` / `salary_max` | int | only finds jobs that state their pay |
 | `sort_by` | string | `date` (default) · `relevance` · `salary` |
 | `include_facets` | bool | number of jobs per filter value |
 | `limit` / `offset` | int | paging, `limit` ≤ 100 |
 
-Returns `{ total, jobs[], facets }`.
+Returns `{ total, jobs[], facets }`. A job says only what its source says: whatever is
+missing there (years, work model, type, pay) is `null`. `facets` counts the jobs behind
+each choice as if that filter were still empty.
+
+### `GET /api/jobs/{id}`
+One job with its full description, also when it is closed (`is_active: false`).
 
 ### `GET /api/jobs/options`
-Distinct filter values from live data: `locations`, `countries`, `industries`,
-`titles`, `companies`, `sources`, `work_models`, `job_types`. Powers the UI
-dropdowns so users only pick values that return results.
+What there is to choose from among the open jobs: `total`, `places` (`{ name, jobs }`,
+most jobs first), `companies`, `keywords`, `sources`, `roles`, `work_models`, `job_types`.
 
 ### `GET /api/portals`
-Configured career portals with `{ company, careers_url, live, ats }`.
+The sources: `{ company, careers_url, group, jobs, live }`. `group` is `india`, `global`
+or `aggregator`; `live` means that it has open jobs right now.
 
 ---
 
 ## Matching  🔒
 
 ### `GET /api/jobs/eligible`
-The jobs that fit a résumé, best match first. Every job that passes the filters and
-the experience check gets its score before the list is cut.
+The jobs that fit a résumé, best match first. Every job that passes the filters gets its
+score before the list is cut. Jobs that ask for more than one year above the person's
+experience are left out.
 
 | param | notes |
 |-------|-------|
@@ -160,10 +172,12 @@ the experience check gets its score before the list is cut.
 | `match_mode` | `semantic` (default) or `direct` |
 | `limit` / `offset` | paging, `limit` ≤ 200 |
 
-`semantic` → `0.6×semantic + 0.4×skills`; `direct` → skill overlap only.
+`semantic` → 0.6 × similar text + 0.4 × shared skills; `direct` → skills only.
+[ARCHITECTURE.md](ARCHITECTURE.md#3-the-matching-engine) explains the score.
 Returns `{ resume_id, candidate_experience_years, total_eligible, eligible_jobs[] }`.
-Each job carries `match_score`, `semantic_similarity`, `skill_match_percentage`,
-`matched_skills[]` (with `found_in_resume`), and a human-readable `reasoning`.
+Each job carries `match_score`, `semantic_similarity` (`null` until its text is
+compared), `skill_match_percentage`, `matched_skills[]` (with `found_in_resume`), and a
+`reasoning` in plain words.
 
 ---
 
@@ -203,34 +217,50 @@ the [Standard Webhooks](https://www.standardwebhooks.com) way (`webhook-id`,
 
 ---
 
-## Ingestion
+## Refresh and admin  (`X-API-Key`)
 
-### `POST /api/scraper-webhook`  (`X-API-Key`)
-Bulk upsert jobs `{ source, jobs[] }` — race-safe on `(source, source_id)`.
+### `POST /api/ingest`
+Refresh the jobs in the background: `{ companies?, tier?, force? }`.
 
-### `POST /api/ingest`  (`X-API-Key`)
-Trigger fetch + upsert. Body: `{ companies?, tier?, force?, background? }`. With
-`companies` empty, `tier` selects the cost tier — `"free"` (ATS /
-Adzuna), `"paid"` (Apify LinkedIn/Indeed, weekly-guarded), or `"all"`. `force`
-overrides the weekly paid-scrape guard; `background: true` runs it as a task
-(poll `GET /api/ingest/status`, which also names the sources that `failed` or came
-back `empty`).
+- `tier`: `free` (default: company boards and Adzuna), `paid` (LinkedIn and Indeed, which
+  cost money for every search) or `all`.
+- `companies`: only these sources instead.
+- Paid sources that were searched less than a week ago are left out and listed in
+  `too_early`, unless `force` is `true`.
 
-### Scheduled ops  (`X-API-Key`)
-Driven by the GitHub Actions cron: `POST /api/maintenance/stale` (deactivate jobs
-not re-seen in N days), `POST /api/maintenance/alerts` (send the job alerts that are
-due; returns how many were `sent` and `failed`), and `POST /api/reembed` (re-embed all vectors after a provider
-switch — background; poll `GET /api/reembed/status`).
+`202 { state: "running", sources, too_early }`, `200` when there is nothing to do, `409`
+while another refresh is running.
+
+### `GET /api/ingest/status`
+The latest refresh: `state` (`never`, `running`, `done`, `failed`, or `stopped` when its
+server was restarted), and in `results` for each source what was `read`, `found` (kept),
+`inserted`, `updated`, `closed` and `skipped`, and the `problem` if there was one.
+`outdated_vectors` is the number of jobs whose text still has to be turned into a vector.
+
+### `POST /api/scraper-webhook`
+Jobs from a scraper of your own: `{ source, jobs[] }`, up to 300 at once. A job needs
+`source_id`, `title`, `company` and an `http(s)` `job_url`. Sending it again updates it.
+
+### `POST /api/maintenance/alerts`
+Sends the job alerts that are due and returns how many were `sent` and `failed`.
 
 ---
 
 ## Health
 
 ### `GET /api/health`
-`{ status, service, version, commit, database, email_alerts, active_jobs, candidates, ready_resumes, last_refreshed_at }`.
-`commit` is the version of the code that is running; `email_alerts` says whether the
-server can send emails.
+`{ status, service, version, commit, database, email_alerts, active_jobs, last_refreshed_at, outdated_vectors }`,
+with `503` when the database can't be reached. `commit` is the version of the code that is
+running; `email_alerts` says whether the server can send emails. The numbers are up to a
+minute old.
+
+### `GET /api/alive`
+`200` as long as the server runs, without asking the database. For Render's own check.
 
 ### `GET /api/health/catalogue`
-`{ status, last_refreshed_at }` — `200` while jobs are being refreshed, `503` once
-the last refresh is over two days old. Point an uptime monitor at it.
+`{ status, last_refreshed_at, old_sources }`: `200` while jobs are being refreshed, `503`
+once half of the sources haven't been read for two days (nine days for the paid ones).
+Point an uptime monitor at it.
+
+### `GET /api/health/totals`  (`X-API-Key`)
+`{ candidates, ready_resumes }`

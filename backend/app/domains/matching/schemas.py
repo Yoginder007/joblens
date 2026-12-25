@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.domains.jobs.filters import PreviousWebsite
+from app.domains.jobs.schemas import JobDetail
 
 
 class MatchSearch(PreviousWebsite):
@@ -18,33 +19,23 @@ class MatchSearch(PreviousWebsite):
 class MatchedSkillDetail(BaseModel):
     skill: str
     found_in_resume: bool
-    required: bool
 
 
-class EligibleJobSummary(BaseModel):
+class EligibleJob(JobDetail):  # JobSummary is enough once the website of December 2026 is gone
+    """A job and how well it fits."""
+
     job_id: uuid.UUID
-    title: str
-    company: str
-    description: str | None = None
-    location: str | None = None
-    required_experience_years: int
-    technical_skills: list[str] | None = None
-    job_url: str | None = None
-    source: str | None = None
     match_score: float
+    # How close the texts are, in percent. null when we can't tell yet.
+    semantic_similarity: float | None
+    skill_match_percentage: float
+    matched_skills: list[MatchedSkillDetail]
     reasoning: str
-    semantic_similarity: float = 0.0
-    skill_match_percentage: float = 0.0
-    matched_skills: list[MatchedSkillDetail] = []
-    work_model: str | None = None
-    industry: str | None = None
-    job_type: str | None = None
-    role_category: str | None = None
 
 
 class EligibleJobsResponse(BaseModel):
     resume_id: uuid.UUID
-    candidate_experience_years: int
+    candidate_experience_years: float | None  # null when the résumé doesn't say
     # All of them, also those beyond ``limit``.
     total_eligible: int
-    eligible_jobs: list[EligibleJobSummary]
+    eligible_jobs: list[EligibleJob]

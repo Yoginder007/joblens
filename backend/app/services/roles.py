@@ -1,19 +1,14 @@
-"""
-Role taxonomy — maps raw job titles to a fixed set of software-engineering
-role categories, so the UI can offer a clean, Amazon-style "Role" facet
-instead of 200 raw scraped titles.
+"""Which kind of engineering work a job title stands for.
 
-Pure module (no DB/IO), mirroring ``skills.py``: trivially unit-testable and
-shared by ingestion (tagging at scrape time) and the jobs domain (facet order).
-
-Rules are ordered — the FIRST matching category wins. Specific disciplines
-(ML, Data, DevOps…) are checked before the generic buckets, and management is
-checked first so "Engineering Manager, Frontend" lands in management, matching
-how ATSes (and Amazon's ``is_manager`` facet) treat it.
+A fixed set of roles, so people can pick "Backend" instead of going through hundreds
+of titles. Plain functions without database or network.
 """
 import re
 
-# Display-ready category names, in the order the UI should present them.
+OTHER = "Other"  # not an engineering job
+_GENERAL = "Software Engineering"  # engineering, but the title doesn't say which kind
+
+# In the order the site shows them.
 ROLE_CATEGORIES: list[str] = [
     "Backend",
     "Frontend",
@@ -26,78 +21,129 @@ ROLE_CATEGORIES: list[str] = [
     "Security",
     "Embedded / Systems",
     "Engineering Management",
-    "Software Engineering",  # general SE roles that fit no specific discipline
-    "Other",                 # non-engineering roles from company boards
+    "Solutions / Support",
+    _GENERAL,
+    OTHER,
 ]
 
-# (category, compiled pattern) — first match wins. Patterns run on the
-# lowercased title. Word boundaries guard short tokens ("qa", "sre", "ai").
-_RULES: list[tuple[str, re.Pattern[str]]] = [
-    ("Engineering Management", re.compile(
-        r"engineering\s+(manager|director|head|lead(er)?ship)"
-        r"|(head|director|vp|vice president)\s+(of\s+)?(engineering|technology)"
-        r"|lead,?\s+engineering|engineering\s+lead"
-        r"|software\s+(development\s+)?manager|\bsdm\b|tech(nical)?\s+lead\s+manager"
+
+def _words(pattern: str) -> re.Pattern[str]:
+    return re.compile(rf"\b(?:{pattern})\b")
+
+
+# People who lead engineers. "Product Manager" and "Development Manager, Sales" are not among them.
+_TEAM = (
+    r"(?:software|engineering|devops|sre|site reliability|qa|sde|data (?:engineering|science|platform)|machine learning|ml|ai (?:engineering|platform|research)"
+    r"|(?:application|information|cloud|product|infrastructure|cyber) security|security engineering|infrastructure|technology"
+    r"|(?:application |software |product )?(?<!business )(?<!corporate )(?<!sales )development)"
+)
+_NOT_THEIRS = r"(?!product|program|project|account|sales|partner|marketing|operations|business|success|supply|event)"
+_MANAGEMENT = _words(
+    rf"{_TEAM}(?: {_NOT_THEIRS}\w+)? (?:manager|director|head)"
+    rf"|(?:manager|director|head|vp|vice president)[,:]? ?-? ?(?:of )?(?:{_NOT_THEIRS}\w+ )?{_TEAM}(?! startups| sales| partner)"
+    r"|(?:manager|director|head)\b.{0,40}\bengineering|lead,? engineering|engineering (?:lead|leader|leadership)|tech(?:nical)? lead manager|sdm|(?<!field )(?<!the )cto"
+)
+
+# Business jobs, also when they sell or manage technology ("Account Executive, AI").
+_BUSINESS = _words(
+    r"(?:account|sales|partner|alliances?|collections?|product|program|project|portfolio|marketing|finance|risk|fraud|category|growth"
+    r"|community|operations|office|people|talent|hr|legal|compliance|audit|tax|treasury|procurement|vendor|brand|content|events?"
+    r"|customer success|customer experience|customer advocacy|relationship|branch|area|regional|territory|channel|facilities|workplace|store"
+    r"|delivery|engagement|success|services?|renewals|supply|platform|general|revenue|general|cluster|solutions)"
+    r"(?: (?!engineer|software|develop|architect|data|security|devops)\w+)? (?:managers?|executives?|directors?|heads?|leads?|associates?|specialists?|partners?"
+    r"|representatives?|coordinators?|officers?|assistants?)"
+    r"|(?:cluster|area|regional) head|executive assistant|field cto"
+    r"|product (?:owner|marketing|designer|design|management|operations)|designers?|recruiters?|recruiting|sourcer|accountants?|accounting|lawyer|counsel|attorney"
+    r"|business (?:analyst|development|operations|partner)|corporate development|financial analyst|sales development|(?:sdr|bdr)|inside sales"
+    r"|writers?|editors?|copywriters?|evangelist|advocate|trainers?|teachers?|instructors?|ambassador|receptionist|payroll|underwriter"
+    r"|(?:civil|mechanical|electrical|chemical|structural|hvac|automobile|mining|biomedical|industrial|process|manufacturing) engineers?"
+)
+
+# The word that decides what the work is. Tried in this order on the title up to the first
+# comma or dash, then on all of it: "Frontend Engineer, Data Platform" is Frontend.
+_KINDS: list[tuple[str, re.Pattern[str]]] = [
+    ("QA / Testing", _words(
+        r"qa|qe|sdet|sdit|quality (?:assurance|engineer(?:ing)?|analyst)|test(?:ing)? (?:engineer|lead|analyst|architect|automation)"
+        r"|in(?: \w+)? test|automation (?:engineer|tester)|testers?|software test"
     )),
-    ("ML / AI", re.compile(
-        r"machine\s*learning|\bml\b|\bai\b|artificial intelligence|deep learning"
-        r"|data scien|computer vision|\bnlp\b|\bllm\b|gen(erative)?\s*ai|research (scientist|engineer)"
+    ("Mobile", _words(r"android|ios|mobile|flutter|react native|swift|kotlin (?:engineer|developer)")),
+    ("Full-Stack", _words(r"full[ -]?stack|mern|mean")),
+    ("Frontend", _words(
+        r"front[ -]?end|ui|web (?:developer|engineer)"
+        r"|(?:react(?:\.?js)?|angular(?:js)?|vue(?:\.?js)?|javascript|typescript) (?:\w+ )?(?:developer|engineer)"
     )),
-    ("Data", re.compile(
-        r"data\s+(engineer|platform|infrastructure|architect|analyst|analytics)"
-        r"|big data|\betl\b|analytics engineer|business intelligence|\bbi\b"
-        r"|database (administrator|engineer)|\bdba\b"
+    ("Backend", _words(r"back[ -]?end|server[ -]?side")),
+    ("Security", _words(
+        r"security|appsec|devsecops|infosec|cyber ?security|cyber|penetration|pentester|vulnerability|soc|threat|cryptograph\w+"
+        r"|identity and access"
     )),
-    ("DevOps / SRE", re.compile(
-        r"devops|\bsre\b|site reliability|platform engineer|infrastructure engineer"
-        r"|cloud (engineer|architect|operations)|sys(tems)? admin|release engineer"
-        r"|build engineer|reliability engineer|production engineer"
+    ("ML / AI", _words(
+        r"machine[ -]?learning|ml|mle|mlops|ai|artificial intelligence|deep learning|data scien\w+|applied scien\w+|computer vision|nlp|llms?"
+        r"|gen ?ai|generative ai|research (?:scientist|engineer)"
     )),
-    ("Security", re.compile(
-        r"security|appsec|infosec|cyber|penetration|vulnerab|\bsoc\b|threat"
+    ("Data", _words(r"data|big data|etl|analytics|bi|business intelligence|databases?|dba|snowflake|databricks|spark|hadoop")),
+    ("DevOps / SRE", _words(
+        r"devops|sre|(?:site )?reliability|platform (?:software )?engineer(?:ing)?|infra(?:structure)?|cloud|kubernetes|linux|systems? admin\w*"
+        r"|sysadmin|network\w*|release engineer|build engineer|production engineer|observability|terraform"
     )),
-    ("Mobile", re.compile(
-        r"android|\bios\b|mobile|flutter|react native|swift developer|kotlin developer"
+    ("Embedded / Systems", _words(
+        r"embedded|firmware|kernel|rtos|silicon|hardware|fpga|vlsi|asic|bsp|device drivers?|compilers?|systems software|robotics"
     )),
-    ("QA / Testing", re.compile(
-        r"\bqa\b|\bsdet\b|test(ing)? engineer|quality (assurance|engineer)|automation engineer|\btester\b"
+    ("Backend", _words(
+        r"(?:java|j2ee|spring(?: boot)?|python|django|golang|go|node(?:\.?js)?|ruby(?: on rails)?|rails|php|laravel|dot ?net|scala|rust|elixir|api"
+        r"|microservices)(?:[ /]\w+){0,2} (?:developer|engineer|programmer|sde)"
     )),
-    ("Full-Stack", re.compile(
-        r"full[\s-]?stack|\bmern\b|\bmean\b"
-    )),
-    ("Frontend", re.compile(
-        r"front[\s-]?end|\bui\b (engineer|developer)|web (developer|engineer)"
-        r"|react (developer|engineer)|angular (developer|engineer)|javascript (developer|engineer)"
-    )),
-    ("Backend", re.compile(
-        r"back[\s-]?end|server[\s-]?side|api (engineer|developer)"
-        r"|(java|python|golang|go|node(\.js)?|ruby|php|\.net|c\+\+) (developer|engineer)"
-        r"|microservices"
-    )),
-    ("Embedded / Systems", re.compile(
-        r"embedded|firmware|kernel|\brtos\b|silicon|hardware engineer|systems software"
-    )),
-    ("Software Engineering", re.compile(
-        r"software (engineer|developer|development)|\bsde\b|\bswe\b|\bmts\b"
-        r"|member of technical staff|application (engineer|developer)"
-        r"|\bdeveloper\b|\bprogrammer\b|solutions? (engineer|architect)"
-        r"|technical architect|\bengineer\b"
-    )),
+    ("Backend", re.compile(r"(?:\.net|c#|c\+\+)(?:[ /]\w+){0,2} (?:developer|engineer)")),
 ]
+# These name a job even without "engineer" or "developer".
+_PROFESSION = _words(
+    r"data scien\w+|applied scien\w+|research scientist|machine learning|data (?:analyst|engineering|architect|insights)|business intelligence|dba"
+    r"|database admin\w*|qa|sdet|testers?|test (?:lead|analyst|architect)|quality (?:assurance|analyst)|devops|sre|site reliability|systems? admin\w*"
+    r"|sysadmin|(?:network|cloud|linux) admin\w*|(?:security|infosec|soc|threat|cyber ?security) (?:analyst|researcher|specialist|consultant|architect|lead)|pentester"
+)
+
+# "Software Engineer - Java": with a language like these, the work is on the server.
+_SERVER_LANGUAGE = re.compile(r"\b(?:java|j2ee|spring|python|golang|php|ruby|dot ?net|node(?:\.?js)?)\b|c#|\. ?net\b")
+
+# Helping customers with the technology. A clear kind of work wins over it: "Data Solutions Architect" is Data.
+_SOLUTIONS = _words(
+    r"(?:solutions?|support|sales|customer(?: \w+)?|field|implementation|integrations?|technical (?:services?|account|enablement)"
+    r"|professional services|forward deployed|deployment|onboarding|escalation|pre-?sales|delivery|partner|demo)"
+    r"(?: \w+){0,2} (?:engineers?|engineering|architects?|architecture)"
+    r"|technical support|tech support|technical consultant"
+)
+
+# Any other engineer or developer.
+_ENGINEER = _words(
+    r"software|sde[ -]?(?:\d|i+)?|swe|s?mts|(?:member of )?technical staff|programmers?|engineers?|engineering|developers?|coder|tech(?:nical)? lead"
+    r"|(?:software|solutions?|technical|tech|systems?|enterprise|cloud|data|security|applications?|java|infrastructure|network|platform|principal"
+    r"|staff|success|salesforce|sap|observability|consulting) architects?"
+)
 
 
 def classify_role(title: str | None) -> str:
-    """Map a raw job title to one taxonomy category ("Other" when nothing fits)."""
-    if not title:
-        return "Other"
-    t = title.lower()
-    for category, pattern in _RULES:
-        if pattern.search(t):
-            return category
-    return "Other"
+    """The role a job title stands for, or "Other" when it isn't an engineering job."""
+    title = re.sub(r"\s+", " ", (title or "").lower().replace("&", " and ").replace("fullstack", "full stack")).strip()
+    # "Frontend Engineer, Data Platform", "SDE II - Payments", "Engineer (Security)"
+    main = re.split(r"\s*(?:[,|;:(\[–—]| - |- | -)\s*", title, maxsplit=1)[0] or title
+    if _BUSINESS.search(main):
+        return OTHER
+    if _MANAGEMENT.search(title):
+        return "Engineering Management"
+    is_engineer = _ENGINEER.search(title)
+    if not (is_engineer or _PROFESSION.search(title) or _SOLUTIONS.search(title)):
+        return OTHER
+    for part in dict.fromkeys((main, title)):
+        solutions = _SOLUTIONS.search(part)
+        for role, pattern in _KINDS:
+            if pattern.search(part) and not (solutions and role in ("DevOps / SRE", "Security")):
+                return role
+        if solutions:
+            return "Solutions / Support"
+    return "Backend" if _SERVER_LANGUAGE.search(title) else _GENERAL
 
 
 def taxonomy_order(values: list[str]) -> list[str]:
-    """Sort role-category values into the canonical taxonomy presentation order."""
-    rank = {c: i for i, c in enumerate(ROLE_CATEGORIES)}
-    return sorted(values, key=lambda v: (rank.get(v, len(ROLE_CATEGORIES)), v))
+    """Role names in the order the site shows them."""
+    rank = {role: place for place, role in enumerate(ROLE_CATEGORIES)}
+    return sorted(values, key=lambda role: (rank.get(role, len(rank)), role))

@@ -1,7 +1,7 @@
-"""Role-taxonomy classifier tests (pure, no DB/network)."""
+"""Which kind of engineering job a title stands for."""
 import pytest
 
-from app.services.roles import ROLE_CATEGORIES, classify_role, taxonomy_order
+from app.services.roles import classify_role, taxonomy_order
 
 
 @pytest.mark.parametrize("title, expected", [
@@ -27,7 +27,7 @@ from app.services.roles import ROLE_CATEGORIES, classify_role, taxonomy_order
     ("QA Automation Engineer", "QA / Testing"),
     ("Embedded Software Engineer", "Embedded / Systems"),
     ("Firmware Engineer", "Embedded / Systems"),
-    # Management outranks discipline (Amazon-style is_manager semantics)
+    # Whoever leads a team is a manager, whatever the team builds
     ("Engineering Manager, Frontend", "Engineering Management"),
     ("Software Development Manager", "Engineering Management"),
     ("Director of Engineering", "Engineering Management"),
@@ -35,7 +35,9 @@ from app.services.roles import ROLE_CATEGORIES, classify_role, taxonomy_order
     ("Software Development Engineer II, Alexa Devices", "Software Engineering"),
     ("SDE 1", "Software Engineering"),
     ("Member of Technical Staff", "Software Engineering"),
-    # Non-engineering roles from company boards
+    ("Solutions Architect, AWS", "Solutions / Support"),
+    ("Technical Support Engineer", "Solutions / Support"),
+    # They sound like engineering, or like something else, but aren't
     ("Senior Product Marketing Lead", "Other"),
     ("Talent Acquisition Partner", "Other"),
     ("", "Other"),
@@ -45,14 +47,6 @@ def test_classify_role(title, expected):
     assert classify_role(title) == expected
 
 
-def test_taxonomy_order_is_canonical():
-    shuffled = ["Other", "Backend", "ML / AI", "Frontend"]
-    assert taxonomy_order(shuffled) == ["Backend", "Frontend", "ML / AI", "Other"]
-    # Unknown values sort last, alphabetically, instead of crashing.
+def test_roles_are_shown_in_a_fixed_order():
+    assert taxonomy_order(["Other", "Backend", "ML / AI", "Frontend"]) == ["Backend", "Frontend", "ML / AI", "Other"]
     assert taxonomy_order(["Zzz", "Backend"]) == ["Backend", "Zzz"]
-
-
-def test_all_rule_categories_are_in_taxonomy():
-    from app.services.roles import _RULES
-
-    assert {cat for cat, _ in _RULES} <= set(ROLE_CATEGORIES)

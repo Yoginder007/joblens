@@ -35,13 +35,14 @@ class JobFilters(BaseModel):
     location: Choices = []
     work_model: Text | None = None
     job_type: Text | None = None
-    industry: Text | None = None
     roles: Choices = []
     sources: Choices = []
     companies: Choices = []
     experience_min: int = Field(0, ge=0, le=50)
     # 0 is a real limit ("Fresher"), None means "no limit".
     experience_max: int | None = Field(None, ge=0, le=50)
+    # Also the jobs that don't say how many years they ask for.
+    experience_unknown: bool = False
     posted_within_days: int | None = Field(None, ge=1, le=365)
     salary_min: int | None = Field(None, ge=0, le=1_000_000_000)
     salary_max: int | None = Field(None, ge=0, le=1_000_000_000)
@@ -49,8 +50,7 @@ class JobFilters(BaseModel):
     def describe(self) -> str:
         """The filters in a few words, for example "python, Backend, Pune, remote"."""
         parts = [
-            self.q, *self.roles, *self.location, self.work_model, self.job_type, self.industry,
-            *self.sources, *self.companies,
+            self.q, *self.roles, *self.location, self.work_model, self.job_type, *self.sources, *self.companies,
         ]
         if self.experience_max is not None:
             parts.append(f"{self.experience_min}–{self.experience_max} years")
@@ -70,6 +70,7 @@ class PreviousWebsite(JobFilters):
     @classmethod
     def _translate(cls, data: dict[str, Any]) -> dict[str, Any]:
         data = dict(data)
+        data.pop("industry", None)  # no source ever said it, so no job had one
         for old, new in {"title_keyword": "q", "max_experience": "experience_max"}.items():
             if old in data:
                 data[new] = data.pop(old)

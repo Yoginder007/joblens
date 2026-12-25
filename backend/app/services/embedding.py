@@ -1,166 +1,145 @@
-"""
-Embedding service with a pluggable provider.
+"""Turns texts into vectors: texts about the same work end up close to each other.
 
-  - "gemini": real semantic vectors from the Gemini API (``gemini-embedding-001``)
-    over plain REST (httpx) — no SDK, no torch, fits the 512 MB hosting tier.
-    Output is MRL-truncated to ``EMBEDDING_DIM`` and re-normalised
-    client-side (truncated Gemini vectors are not unit-length), so the
-    pgvector schema is identical across providers.
-  - "sentence-transformers": lazy-loaded, thread-safe local model.
-  - "deterministic": stable hash-seeded vectors for tests/CI (no model
-    download, no network).
+EMBEDDING_PROVIDER says where they come from:
+  - "gemini": Google's API. No model in memory, so it fits a server with 512 MB.
+  - "sentence-transformers": a local model.
+  - "deterministic": looks at shared words only. For tests and work without a network.
 
-Task types: résumés embed as RETRIEVAL_QUERY and jobs as RETRIEVAL_DOCUMENT —
-the asymmetric pairing these models are trained on for query→corpus retrieval.
-
-Determinism note: the deterministic provider seeds from a SHA-256 digest, NOT
-Python's built-in hash(), which is randomised per-process. The same text
-therefore yields the same vector across restarts.
+A résumé is the question and the jobs are the documents. The models are trained on
+such pairs, so both sides say which one they are.
 """
 import hashlib
 import logging
+import re
 import threading
+from typing import Literal
 
 import numpy as np
 
 from app.core.config import get_settings
 from app.core.types import EMBEDDING_DIM
 from app.services.gemini import gemini_call
+from app.services.job_text import about_the_work, clip
 
 logger = logging.getLogger(__name__)
 
-TASK_DOCUMENT = "RETRIEVAL_DOCUMENT"
-TASK_QUERY = "RETRIEVAL_QUERY"
+Side = Literal["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"]
+JOB: Side = "RETRIEVAL_DOCUMENT"
+RESUME: Side = "RETRIEVAL_QUERY"
 
-# batchEmbedContents accepts up to 100 items; 50 keeps each call comfortably
-# inside the free-tier tokens-per-minute budget.
-GEMINI_BATCH_SIZE = 50
-_MAX_CHARS = 2000
+# Texts per call to Gemini. Its free plan reads about 30,000 tokens a minute, and the
+# longest texts here have about 500.
+BATCH_SIZE = 25
+_MAX_LETTERS = 2000
 
 _lock = threading.Lock()
 _model = None
 
 
-def _stable_seed(text: str) -> int:
-    return int(hashlib.sha256(text.encode("utf-8")).hexdigest(), 16) % (2**31)
-
-
-def _get_model():
-    global _model
-    if _model is None:
-        with _lock:
-            if _model is None:
-                from sentence_transformers import SentenceTransformer
-
-                settings = get_settings()
-                logger.info("Loading embedding model: %s", settings.EMBEDDING_MODEL)
-                _model = SentenceTransformer(settings.EMBEDDING_MODEL)
-    return _model
-
-
-def _normalize(vec: np.ndarray) -> np.ndarray:
-    norm = float(np.linalg.norm(vec))
-    if norm > 1e-8:
-        vec = vec / norm
-    return vec
-
-
-# ── Gemini request shaping ───────────────────────────────────────────────────
-# Embedding calls never fall back silently on failure: vectors from another
-# provider would poison the search space, so gemini_call's exception
-# propagates up to the task/caller.
-
-def _gemini_request_body(text: str, task: str, settings) -> dict:
+def model_name() -> str:
+    """Vectors of different models can't be compared, so each one remembers its model."""
+    settings = get_settings()
     return {
-        "model": f"models/{settings.GEMINI_EMBEDDING_MODEL}",
-        "content": {"parts": [{"text": text}]},
-        "taskType": task,
-        "outputDimensionality": EMBEDDING_DIM,
-    }
+        "gemini": settings.GEMINI_EMBEDDING_MODEL,
+        "sentence-transformers": settings.EMBEDDING_MODEL,
+    }.get(settings.EMBEDDING_PROVIDER, "shared-words")
 
 
-def _clean(text: str) -> str:
-    return ((text or "").strip() or "general")[:_MAX_CHARS]
+def text_key(text: str) -> str:
+    """Changes when the text does: then a new vector is needed."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
 
 
-# ── Public API ───────────────────────────────────────────────────────────────
+def vector_key(text: str) -> str:
+    """Stored next to a vector: the model and the text that it was made from."""
+    return f"{model_name()}:{text_key(text)}"
 
-def embed_text(text: str, task: str = TASK_DOCUMENT) -> list[float]:
-    settings = get_settings()
-    text = _clean(text)
 
-    if settings.EMBEDDING_PROVIDER == "deterministic":
-        rng = np.random.RandomState(_stable_seed(text))
-        vec = rng.randn(EMBEDDING_DIM).astype(np.float32)
-    elif settings.EMBEDDING_PROVIDER == "gemini":
-        data = gemini_call(
-            f"models/{settings.GEMINI_EMBEDDING_MODEL}:embedContent",
-            _gemini_request_body(text, task, settings),
-        )
-        vec = np.asarray(data["embedding"]["values"], dtype=np.float32)
+def is_usable(vector_key: str | None) -> bool:
+    """Vectors of different models have nothing to do with each other. One that was made
+    from an older text is still a good guess, until its turn comes."""
+    return (vector_key or "").startswith(f"{model_name()}:")
+
+
+# ── What is compared ─────────────────────────────────────────────────────────
+
+def job_text(title: str, skills: list[str], description: str) -> str:
+    """The title, the skills and the beginning of the part about the work."""
+    return "\n".join(filter(None, (title, ", ".join(skills), clip(about_the_work(description), 1500))))
+
+
+def resume_text(profile: dict) -> str:
+    skills = [skill for group in profile.get("technical_skills") or [] for skill in group.get("skills", [])]
+    parts = (
+        profile.get("current_title"), ", ".join(skills), ", ".join(profile.get("domain_expertise") or []),
+        profile.get("summary"),
+    )
+    return "\n".join(filter(None, parts))
+
+
+# ── Vectors ──────────────────────────────────────────────────────────────────
+
+def embed_texts(texts: list[str], side: Side) -> list[list[float]]:
+    """One vector per text, in the same order. Raises when the service fails: a made-up
+    vector would put wrong jobs in front of people."""
+    texts = [text.strip()[:_MAX_LETTERS] or "unknown" for text in texts]
+    provider = get_settings().EMBEDDING_PROVIDER
+    if provider == "gemini":
+        batches = [texts[i:i + BATCH_SIZE] for i in range(0, len(texts), BATCH_SIZE)]
+        vectors = [vector for batch in batches for vector in _ask_gemini(batch, side)]
+    elif provider == "sentence-transformers":
+        vectors = _local_model().encode(texts, show_progress_bar=False)
     else:
-        vec = np.asarray(
-            _get_model().encode(text, show_progress_bar=False), dtype=np.float32
-        )
-
-    return _normalize(vec).tolist()
+        vectors = [_shared_words(text) for text in texts]
+    return [_to_unit_length(vector) for vector in vectors]
 
 
-def embed_texts(texts: list[str], task: str = TASK_DOCUMENT) -> list[list[float]]:
-    """Batch embedding. On Gemini this uses ``batchEmbedContents`` (one HTTP
-    call per ``GEMINI_BATCH_SIZE`` texts); sentence-transformers encodes the
-    whole list natively (dramatically faster than per-text calls for
-    re-embeds); the deterministic provider maps over ``embed_text``.
-    Order is preserved."""
-    settings = get_settings()
-    if settings.EMBEDDING_PROVIDER == "sentence-transformers":
-        vecs = _get_model().encode([_clean(t) for t in texts], show_progress_bar=False)
-        return [_normalize(np.asarray(v, dtype=np.float32)).tolist() for v in vecs]
-    if settings.EMBEDDING_PROVIDER != "gemini":
-        return [embed_text(t, task) for t in texts]
-
-    out: list[list[float]] = []
-    for i in range(0, len(texts), GEMINI_BATCH_SIZE):
-        chunk = texts[i:i + GEMINI_BATCH_SIZE]
-        data = gemini_call(
-            f"models/{settings.GEMINI_EMBEDDING_MODEL}:batchEmbedContents",
-            {"requests": [_gemini_request_body(_clean(t), task, settings) for t in chunk]},
-        )
-        for emb in data["embeddings"]:
-            out.append(_normalize(np.asarray(emb["values"], dtype=np.float32)).tolist())
-    return out
+def embed_text(text: str, side: Side = JOB) -> list[float]:
+    return embed_texts([text], side)[0]
 
 
-def embed_resume(parsed_data: dict) -> list[float]:
-    parts: list[str] = []
-    if parsed_data.get("current_title"):
-        parts.append(parsed_data["current_title"])
-    for cat in parsed_data.get("technical_skills", []) or []:
-        if isinstance(cat, dict):
-            parts.extend(cat.get("skills", []))
-        elif isinstance(cat, str):
-            parts.append(cat)
-    parts.extend(parsed_data.get("domain_expertise", []) or [])
-    # The résumé is the query side of the retrieval pair.
-    return embed_text(" ".join(parts), task=TASK_QUERY)
+def _ask_gemini(texts: list[str], side: Side) -> list[list[float]]:
+    model = f"models/{get_settings().GEMINI_EMBEDDING_MODEL}"
+    answer = gemini_call(f"{model}:batchEmbedContents", {
+        "requests": [
+            {
+                "model": model, "content": {"parts": [{"text": text}]},
+                "taskType": side, "outputDimensionality": EMBEDDING_DIM,
+            }
+            for text in texts
+        ],
+    })
+    vectors = [embedding["values"] for embedding in answer["embeddings"]]
+    if len(vectors) != len(texts):
+        raise ValueError(f"Gemini sent {len(vectors)} vectors for {len(texts)} texts")
+    return vectors
 
 
-def job_embedding_text(title: str, description: str = "", skills: list[str] | None = None) -> str:
-    parts = [title]
-    if description:
-        parts.append(description[:500])
-    if skills:
-        parts.extend(skills)
-    return " ".join(parts)
+def _local_model():
+    global _model
+    with _lock:
+        if _model is None:
+            from sentence_transformers import SentenceTransformer
+
+            logger.info("Loading embedding model: %s", get_settings().EMBEDDING_MODEL)
+            _model = SentenceTransformer(get_settings().EMBEDDING_MODEL)
+        return _model
 
 
-def embed_job(title: str, description: str = "", skills: list[str] | None = None) -> list[float]:
-    return embed_text(job_embedding_text(title, description, skills), task=TASK_DOCUMENT)
+def _shared_words(text: str) -> np.ndarray:
+    """Every word points in its own fixed direction, so texts with the same words are close."""
+    vector = np.zeros(EMBEDDING_DIM)
+    for word in re.findall(r"[a-z0-9+#]+", text.lower()) or ["unknown"]:
+        digest = hashlib.sha256(word.encode()).digest()
+        vector[int.from_bytes(digest[:4], "big") % EMBEDDING_DIM] += 1 if digest[4] % 2 else -1
+    return vector if vector.any() else vector + 1  # all words cancelled each other out
+
+
+def _to_unit_length(vector) -> list[float]:
+    vector = np.asarray(vector, dtype=np.float32)
+    return (vector / np.linalg.norm(vector)).tolist()
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
-    va, vb = np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)
-    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
-    if denom < 1e-8:
-        return 0.0
-    return float(np.dot(va, vb) / denom)
+    a, b = np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) or 1.0))

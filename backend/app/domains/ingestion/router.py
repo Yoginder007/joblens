@@ -1,29 +1,26 @@
-import logging
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.exceptions import ValidationError
 from app.core.ratelimit import browse_limiter
 from app.core.security import verify_api_key
+from app.domains.ingestion import service
+from app.domains.ingestion.portals import PORTALS, portals_by_tier
 from app.domains.ingestion.schemas import (
-    IngestRequest,
-    IngestResponse,
-    IngestResult,
     PortalInfo,
-    ScraperWebhookPayload,
-    WebhookResponse,
+    PushedJobs,
+    PushedJobsResult,
+    RefreshRequest,
+    RefreshStarted,
+    RefreshStatus,
 )
-from app.domains.ingestion.scrapers import available_portals
-from app.domains.ingestion.service import (
-    INGEST_STATUS,
-    REEMBED_STATUS,
-    IngestionService,
-    ingest_all,
-    reembed_all,
-)
+from app.domains.jobs.repository import JobRepository
+from app.domains.jobs.service import forget_options
+from app.domains.matching import vectors
 
-logger = logging.getLogger(__name__)
 # A few hundred jobs with their full descriptions.
 MAX_WEBHOOK_BYTES = 10 * 1024 * 1024
 
@@ -34,60 +31,58 @@ admin_router = APIRouter(
 )
 
 
-@admin_router.post("/scraper-webhook", response_model=WebhookResponse, max_body_size=MAX_WEBHOOK_BYTES)
-def scraper_webhook(payload: ScraperWebhookPayload, db: Session = Depends(get_db)):
-    inserted, updated = IngestionService(db).ingest(payload.source, payload.jobs)
-    return WebhookResponse(
-        status="accepted", inserted=inserted, updated=updated,
-        total_received=len(payload.jobs),
-    )
-
-
 @router.get("/portals", response_model=list[PortalInfo], dependencies=[Depends(browse_limiter)])
-def list_portals():
-    """Directory of configured career portals (for the home page + search filter)."""
-    return available_portals()
+def list_portals(db: Session = Depends(get_db)):
+    """The sources we read, with their number of open jobs."""
+    jobs = JobRepository(db).count_by_source()
+    return [
+        PortalInfo(
+            company=portal.name, careers_url=portal.careers_url, group=portal.group,
+            jobs=jobs.get(portal.name, 0), live=portal.name in jobs,
+        )
+        for portal in PORTALS.values()
+    ]
 
 
-@admin_router.post("/ingest", response_model=IngestResponse)
-def ingest_portals(payload: IngestRequest, background: BackgroundTasks):
-    """Fetch + upsert jobs for the selected companies (all configured if empty).
+@admin_router.post("/ingest", response_model=RefreshStarted, status_code=202)
+def start_refresh(wish: RefreshRequest, response: Response, db: Session = Depends(get_db)):
+    """Refresh the jobs in the background; ``GET /api/ingest/status`` shows how far it is.
 
-    ``background=true`` schedules the run and returns immediately (a full
-    refresh can exceed the free-tier proxy timeout) — poll
-    ``GET /api/ingest/status``. Otherwise runs synchronously and returns
-    per-company results. Each company's jobs are stored with
-    ``source = company`` so the UI can group by portal.
+    409 while another refresh is running.
     """
-    if payload.background:
-        if INGEST_STATUS.get("state") == "running":
-            return IngestResponse(status="already-running", results=[], total_inserted=0, total_updated=0)
-        background.add_task(ingest_all, payload.companies or None, payload.tier, payload.force)
-        return IngestResponse(status="started", results=[], total_inserted=0, total_updated=0)
+    if unknown := [name for name in wish.companies if name not in PORTALS]:
+        raise ValidationError(f"Unknown sources: {', '.join(unknown)}")
+    chosen = [PORTALS[name] for name in dict.fromkeys(wish.companies)]
+    run, too_early = service.start(
+        db, chosen or portals_by_tier(wish.tier), "chosen" if chosen else wish.tier, wish.force
+    )
+    if run is None:
+        response.status_code = 200
+        return RefreshStarted(state="nothing to do", sources=[], too_early=too_early)
+    return RefreshStarted(state="running", sources=run.companies, too_early=too_early)
 
-    out = ingest_all(payload.companies or None, payload.tier, payload.force)
-    return IngestResponse(
-        status="ok",
-        results=[IngestResult(**r) for r in out["results"]],
-        total_inserted=out["total_inserted"],
-        total_updated=out["total_updated"],
+
+@admin_router.get("/ingest/status", response_model=RefreshStatus)
+def refresh_status(db: Session = Depends(get_db)):
+    """The latest refresh: how far it is, and what each source brought."""
+    run, outdated = service.latest(db), vectors.count_outdated(db)
+    if run is None:
+        return RefreshStatus(state="never", outdated_vectors=outdated)
+    return RefreshStatus(
+        state="stopped" if service.is_silent(run) else run.state, tier=run.tier, started_at=run.run_at,
+        finished_at=run.finished_at, sources=run.companies, results=run.results, outdated_vectors=outdated,
     )
 
 
-@admin_router.get("/ingest/status")
-def ingest_status():
-    return INGEST_STATUS
-
-
-# ── Scheduled maintenance (driven by GitHub Actions cron on the free tier,
-#    where no Celery beat process runs) ─────────────────────────────────────
-
-@admin_router.post("/maintenance/stale")
-def maintenance_stale(days: int = 30):
-    """Deactivate jobs not seen by any scrape in the last ``days`` days."""
-    from app.workers.tasks import deactivate_stale_jobs
-
-    return deactivate_stale_jobs(days)
+@admin_router.post("/scraper-webhook", response_model=PushedJobsResult, max_body_size=MAX_WEBHOOK_BYTES)
+def receive_jobs(pushed: PushedJobs, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Jobs from a scraper that isn't part of JobLens."""
+    saved = service.save_jobs(db, pushed.source, pushed.jobs, datetime.now(timezone.utc))
+    forget_options()
+    background.add_task(vectors.repair)
+    return PushedJobsResult(
+        total_received=len(pushed.jobs), found=saved["found"], inserted=saved["inserted"], updated=saved["updated"]
+    )
 
 
 @admin_router.post("/maintenance/alerts")
@@ -96,33 +91,3 @@ def maintenance_alerts():
     from app.workers.tasks import send_alerts
 
     return send_alerts()
-
-
-@admin_router.post("/maintenance/backfill-roles")
-def maintenance_backfill_roles():
-    """(Re)classify every job's role_category with the current taxonomy and
-    deactivate non-engineering rows (INGEST_TECH_ONLY). Run once after
-    deploying a taxonomy change — the free tier has no shell for the script.
-    """
-    from app.domains.ingestion.service import backfill_roles
-
-    return backfill_roles()
-
-
-@admin_router.post("/reembed", status_code=202)
-def trigger_reembed(background: BackgroundTasks):
-    """Regenerate all vectors with the current embedding provider.
-
-    Run once after switching EMBEDDING_PROVIDER (vectors from different
-    providers are incompatible). Long-running, so it executes as a background
-    task — poll ``GET /api/reembed/status`` for progress.
-    """
-    if REEMBED_STATUS.get("state") == "running":
-        return {"status": "already-running", **REEMBED_STATUS}
-    background.add_task(reembed_all)
-    return {"status": "started"}
-
-
-@admin_router.get("/reembed/status")
-def reembed_status():
-    return REEMBED_STATUS

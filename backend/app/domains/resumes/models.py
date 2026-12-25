@@ -29,6 +29,8 @@ class Resume(Base):
     content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     parsed_data: Mapped[dict[str, Any] | None] = mapped_column(JSONType)
     embedding: Mapped[list[float] | None] = mapped_column(Vector())
+    # The model and the text that the vector was made from (services/embedding.py)
+    vector_key: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     error: Mapped[str | None] = mapped_column(Text)
 

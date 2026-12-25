@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     # with automatic fallback to the regex parser on any failure — parsing
     # degrades gracefully, unlike embeddings which must never mix providers.
     RESUME_PARSER: Literal["regex", "gemini"] = "regex"
-    GEMINI_PARSE_MODEL: str = "gemini-2.5-flash"
+    GEMINI_PARSE_MODEL: str = "gemini-3.5-flash-lite"
 
     # ── File storage ─────────────────────────────────────────────────────
     UPLOAD_DIR: str = "/data/uploads"
@@ -76,14 +76,18 @@ class Settings(BaseSettings):
     SKILL_WEIGHT: float = 0.4
 
     # ── Ingestion ────────────────────────────────────────────────────────
-    # Live HEAD-check each job URL at ingestion and drop dead links.
-    # Auto-skipped in local/deterministic dev (see scrapers.is_valid_job_url).
-    VERIFY_JOB_URLS: bool = True
-
-    # JobLens is an IT/software product: drop postings whose title classifies
-    # as non-engineering ("Other" in services/roles.py) at ingestion. Company
-    # ATS boards list sales/legal/HR roles that are pure noise here.
+    # Company boards also list sales, legal and HR jobs. True leaves out every title
+    # that isn't an engineering job (services/roles.py).
     INGEST_TECH_ONLY: bool = True
+
+    # Refresh the free sources by itself when the server starts and the last refresh is
+    # over two days old. Empty: only on Render, where nothing else would notice that the
+    # timer has stopped.
+    AUTO_REFRESH: bool | None = None
+
+    @property
+    def auto_refresh(self) -> bool:
+        return self.RENDER if self.AUTO_REFRESH is None else self.AUTO_REFRESH
 
     # Adzuna job aggregator (free tier). When both are set, the "Adzuna"
     # aggregator portal fetches thousands of real, cross-company jobs.
@@ -94,7 +98,7 @@ class Settings(BaseSettings):
     # Big Indian employers with no public ATS API — their postings are pulled
     # via Adzuna company-targeted queries instead (comma-separated).
     ADZUNA_TARGET_COMPANIES: str = (
-        "Flipkart,Myntra,Swiggy,Zomato,Zepto,Ola,Paytm,Lenskart,Nykaa,"
+        "Flipkart,Myntra,Swiggy,Zomato,Zepto,Ola,Lenskart,Nykaa,"
         "Zoho,Freshworks,ShareChat,Urban Company,BigBasket,"
         "PhonePe,Postman,Dream11"
     )
@@ -121,7 +125,9 @@ class Settings(BaseSettings):
     APIFY_INDEED_INPUT: str = ""
     APIFY_SEARCH_QUERY: str = "software engineer"
     APIFY_SEARCH_LOCATION: str = "India"
-    APIFY_MAX_ITEMS: int = 50  # hard cap on results billed per run (cost ceiling)
+    # Limits that Apify itself keeps to, for each run. Whichever comes first ends it.
+    APIFY_MAX_ITEMS: int = 50
+    APIFY_MAX_USD: float = 1.0
 
     @property
     def apify_enabled(self) -> bool:

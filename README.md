@@ -34,50 +34,36 @@
 
 ## What it does
 
-- **Résumé upload → structured parse → embedding.** A PDF is parsed into a
-  structured profile by **Gemini Flash structured extraction** (JSON-schema
-  output: title, years, categorised skills, domains, education) with a
-  deterministic regex fallback so uploads never break on provider issues —
-  then embedded into a 384-dim vector. Production embeddings come
-  from **Gemini (`gemini-embedding-001`)** — résumés embed as retrieval
-  *queries* and jobs as retrieval *documents*, MRL-truncated to 384 dims and
-  re-normalised, so real semantic vectors fit the same pgvector schema (and the
-  free hosting tier, since inference is an API call rather than a local model).
-- **Two matching modes.**
-  - **Smart Match** — `0.6 × semantic (pgvector cosine) + 0.4 × skill overlap`.
-  - **Direct Filter** — skill-overlap only, driven by the user's hard filters
-    (location/experience/etc.); avoids letting an approximate semantic signal
-    depress scores when a job description omits explicit skills.
-  Both apply an experience hard-filter first, then rank.
-- **Alias-aware skills.** A canonical normalizer means `JS↔JavaScript`,
-  `k8s↔Kubernetes`, `postgres↔PostgreSQL` all count as the same skill, with a
-  plain-English "why this matched" explanation per result.
-- **Role taxonomy + tech-only catalogue.** Every title is classified into a
-  12-category software-engineering taxonomy at ingestion (Backend, Frontend,
-  DevOps/SRE, ML/AI, …); non-engineering postings from company boards are
-  dropped at the door. Metadata stays honest — `job_type`/`industry` are only
-  set when the source reports them, never fabricated.
-- **India-focused, multi-source ingestion, cost-tiered.** Live Indian ATS
-  boards (Paytm, Meesho, Razorpay, CRED, Groww, InMobi, …) +
-  India-filtered global MNC boards (Okta, MongoDB, Twilio, Elastic, GitLab, …)
-  via per-portal location allowlists, plus the Adzuna aggregator with
-  company-targeted queries for no-API employers (Flipkart, Swiggy, Zomato, …)
-  and LinkedIn/Indeed via Apify pay-per-result actors (weekly, cost-guarded) —
-  all normalised behind one schema; every posting keeps a real apply URL.
+- **Résumé upload → profile → vector.** **Gemini Flash** reads the PDF's text and returns
+  a structured profile (title, years of experience, skills, fields of work, a short
+  summary). When it can't be reached, simple rules step in. The profile becomes a vector
+  with **Gemini embeddings (`gemini-embedding-001`)**: résumés as *queries*, jobs as
+  *documents*, cut to 384 dimensions so they fit the free hosting tier.
+- **Two match modes.** **Smart Match** is 0.6 × similar text + 0.4 × shared skills.
+  **Direct Filter** looks at the skills only. Both leave out jobs that ask for clearly
+  more experience, score *every* job that passes the filters, and explain each score in a
+  sentence. [How the score works](ARCHITECTURE.md#3-the-matching-engine)
+- **One spelling for skills and places.** `JS` = JavaScript, `k8s` = Kubernetes,
+  Bangalore = Bengaluru, Gurgaon = Gurugram: in résumés, jobs and the search.
+- **Only engineering jobs in India, with honest facts.** Every title is sorted into a role
+  (Backend, Data, DevOps/SRE, ML/AI, …) and other jobs are left out. What a posting doesn't
+  say, such as the years it asks for or remote work, is shown as unknown and never made up.
+- **Real jobs from live sources.** The boards of Indian and global companies (Greenhouse,
+  Lever, Amazon), the Adzuna search, and LinkedIn and Indeed through Apify (paid, at most
+  once a week). Every job keeps the link to its original posting.
 - **Adaptive, Amazon-style filters.** Role-taxonomy chips and facets with
   **live result counts**, removable active-filter pills, one-tap experience
   presets, and a live "N jobs match" preview in the match wizard — options
   with zero results hide themselves.
 - **Job alerts.** Save a search with your résumé and get only the *new* matches,
   daily or weekly, by email (confirmed address, one-click stop) or as a signed
-  webhook call. Nothing is sent twice, and nothing counts as sent until it was. In
-  the free-tier deploy a GitHub Actions cron drives the schedule (nightly catalogue
-  refresh + role backfill + stale-job cleanup, alerts) through key-protected
-  maintenance endpoints.
+  webhook call. Nothing is sent twice, and nothing counts as sent until it was.
+- **Always up to date.** A daily refresh adds new jobs and closes the ones that have left
+  their company's board. GitHub Actions starts it; when that fails to happen, the server
+  notices and starts it by itself.
 - **Dates that mean what they say.** "Posted" filters, sorting and job cards use
   the date the source published the job (or the day it was first listed, when the
-  source gives none). Stale-job cleanup is separate: it keys off `last_seen_at`,
-  so a long-running posting stays up as long as it is still in the feed.
+  source gives none), never the day of our last refresh.
 
 ## Architecture
 
@@ -98,10 +84,10 @@ layer (`core/types.py`) lets the *same* models run on Postgres (prod) and SQLite
 backend/app/
   core/        config · database · types (GUID/JSONType/Vector) · security · ratelimit · exceptions
   domains/<x>/ models · schemas · repository · service · router
-  services/    embedding (pluggable provider) · parsing · skills · roles (all pure, infra-free)
+  services/    embedding (pluggable provider) · résumé parsing · skills · roles · places · job texts
   workers/     celery app · tasks · beat schedules
-  scripts/     seed_prod · backfill_roles · reembed (also exposed as key-protected endpoints)
-  alembic/     migrations own the Postgres schema
+backend/alembic/   migrations own the Postgres schema
+scripts/           maintenance.py (what GitHub Actions runs each day) · seed_local.py
 frontend/src/
   app/         pages, theme, icon
   components/  filters (facets + pills) · job cards · wizard · waking screen · drawer
@@ -120,9 +106,8 @@ frontend/src/
   production-secret guard, logins that reach only the person's own data
   (Argon2id, hashed tokens with an end date), rate limits per visitor, uploads
   read in a separate process with hard limits, SSRF-guarded webhook destinations,
-  an async SSE status stream, and a memory-aware deploy (API-based embeddings — no torch —
-  for free-tier hosting, with batched, rate-limit-aware re-embedding and role
-  backfill via key-protected endpoints).
+  an async SSE status stream, a refresh that recovers by itself, and a memory-aware deploy
+  (API-based embeddings instead of a local model) for free-tier hosting.
 - **Frontend craft:** a cohesive monochrome dark/light design system (shadcn-ui
   tokens + CSS variables, light by default), real-favicon company avatars,
   accessible custom comboboxes, live résumé-status streaming (SSE), a

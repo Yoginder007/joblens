@@ -1,41 +1,44 @@
-"""
-All queries on jobs: filters, counts per filter value, and what the match score needs.
-"""
+"""All queries on jobs: filters, counts per filter value, and what the match score needs."""
+import re
 import uuid
+from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
-from sqlalchemy import Select, case, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    Text,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    union_all,
+)
+from sqlalchemy.orm import Session, defer
 
 from app.domains.jobs.filters import JobFilters, JobSearch
-from app.domains.jobs.models import Job
+from app.domains.jobs.models import Job, JobPlace
 from app.domains.jobs.schemas import FacetCounts
-from app.services.embedding import cosine_similarity
-from app.services.roles import taxonomy_order
-
-# Country → substrings that appear in job locations for that country. Lets a
-# user pick a country as a "location" and get every job there. Keyed lowercase.
-COUNTRY_ALIASES: dict[str, list[str]] = {
-    "india": [", ind", ", india", "india", "bengaluru", "bangalore", "hyderabad",
-              "pune", "chennai", "mumbai", "delhi", "noida", "gurugram", "gurgaon", "kolkata"],
-    "united states": [", usa", ", united states", "california", "washington",
-                      "new york", "texas", "massachusetts"],
-    "usa": [", usa", ", united states"],
-    "united kingdom": [", uk", ", gbr", "london", "england"],
-    "uk": [", uk", ", gbr", "london"],
-    "canada": [", can", ", canada", "toronto", "vancouver", "calgary"],
-    "germany": ["germany", "berlin"],
-    "remote": ["remote"],
-}
-
-# Countries offered in the location dropdown (prefixed so the UI can group them).
-COUNTRY_OPTIONS = ["India", "United States", "United Kingdom", "Canada", "Germany", "Remote"]
+from app.services.embedding import cosine_similarity, is_usable
+from app.services.places import places_meant_by
+from app.services.skills import extract_skills
 
 # Most jobs that are scored for one person at a time, newest first. Far above today's
-# catalogue; it only keeps a much larger one from filling the memory.
+# number; it only keeps a much longer list from filling the memory.
 MAX_SCORED = 3000
+
+# When it was posted. Sources that report no date fall back to the first time we saw the
+# job: the closest honest answer, and what the job card shows. (``last_seen_at`` only says
+# "still open". It moves with every refresh, so old jobs would look new.)
+_POSTED = func.coalesce(Job.posted_date, Job.scraped_at)
+_NEWEST_FIRST = (_POSTED.desc(), Job.id)
+_POSTED_WITHIN = {"24h": 1, "3d": 3, "7d": 7, "14d": 14, "30d": 30}  # days
 
 
 class JobToScore(NamedTuple):
@@ -43,7 +46,8 @@ class JobToScore(NamedTuple):
 
     id: uuid.UUID
     skills: list[str]
-    required_years: int
+    required_years: int | None
+    posted: datetime
     similarity: float | None  # cosine, None when the job or the résumé has no vector
 
 
@@ -51,168 +55,196 @@ class JobRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    # ── Filtering ──────────────────────────────────────────────────────────
-    def _apply(self, stmt: Select, f: JobFilters) -> Select:
-        stmt = stmt.where(Job.is_active.is_(True))
-        if f.q:
-            like = f"%{f.q.lower()}%"
-            stmt = stmt.where(
-                or_(func.lower(Job.title).like(like), func.lower(Job.description).like(like))
-            )
-        # A country name stands for all its spellings, so "India" also finds "…, IND".
-        if f.location:
-            patterns: list[str] = []
-            for place in f.location:
-                patterns.extend(COUNTRY_ALIASES.get(place.lower(), [place]))
-            stmt = stmt.where(or_(*[Job.location.ilike(f"%{p}%") for p in patterns]))
-        if f.work_model:
-            stmt = stmt.where(func.lower(Job.work_model) == f.work_model.lower())
-        if f.salary_min is not None:
-            stmt = stmt.where(or_(Job.salary_max >= f.salary_min, Job.salary_max.is_(None)))
-        if f.salary_max is not None:
-            stmt = stmt.where(or_(Job.salary_min <= f.salary_max, Job.salary_min.is_(None)))
-        if f.experience_min > 0:
-            stmt = stmt.where(Job.required_experience_years >= f.experience_min)
-        # NB: max of 0 is a real filter ("Fresher" — only jobs requiring 0 years),
-        # so only None means "no upper bound".
-        if f.experience_max is not None:
-            stmt = stmt.where(Job.required_experience_years <= f.experience_max)
-        if f.posted_within_days is not None:
-            cutoff = datetime.now(timezone.utc) - timedelta(days=f.posted_within_days)
-            stmt = stmt.where(self._posted_col() >= cutoff)
-        if f.industry:
-            stmt = stmt.where(func.lower(Job.industry) == f.industry.lower())
-        if f.job_type:
-            stmt = stmt.where(func.lower(Job.job_type) == f.job_type.lower())
-        if f.roles:
-            stmt = stmt.where(Job.role_category.in_(f.roles))
-        if f.sources:
-            stmt = stmt.where(func.lower(Job.source).in_([s.lower() for s in f.sources]))
-        if f.companies:
-            stmt = stmt.where(Job.company.in_(f.companies))
-        return stmt
-
-    @staticmethod
-    def _posted_col():
-        """When the job was posted. Sources that report no date fall back to the
-        first time we saw the job — the closest honest answer, and the same date
-        the job card shows. (``last_seen_at`` only says "still open" and moves on
-        every refresh, so it must not drive "posted within" filters.)"""
-        return func.coalesce(Job.posted_date, Job.scraped_at)
-
-    def count(self, f: JobFilters) -> int:
-        stmt = self._apply(select(func.count()).select_from(Job), f)
-        return int(self.db.scalar(stmt) or 0)
-
-    def search(self, f: JobSearch) -> list[Job]:
-        # Every sort ends on the primary key: a refresh stamps hundreds of rows
-        # with the same time, and without a unique last key the order of ties can
-        # change between queries, so paging would repeat some jobs and skip others.
-        stmt = self._apply(select(Job), f)
-        if f.sort_by == "salary":
-            stmt = stmt.order_by(Job.salary_max.desc().nullslast(), Job.id)
-        elif f.sort_by == "relevance" and f.q:
-            # Title hits rank above description-only hits, then newest first.
-            title_hit = case(
-                (func.lower(Job.title).like(f"%{f.q.lower()}%"), 0), else_=1
-            )
-            stmt = stmt.order_by(title_hit.asc(), self._posted_col().desc(), Job.id)
-        else:
-            stmt = stmt.order_by(self._posted_col().desc(), Job.id)
-        return list(self.db.scalars(stmt.offset(f.offset).limit(f.limit)))
+    def get(self, job_id: uuid.UUID) -> Job | None:
+        return self.db.get(Job, job_id)
 
     def by_ids(self, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Job]:
-        return {job.id: job for job in self.db.scalars(select(Job).where(Job.id.in_(list(ids))))}
+        jobs = select(Job).where(Job.id.in_(list(ids))).options(defer(Job.embedding))
+        return {job.id: job for job in self.db.scalars(jobs)}
+
+    def search(self, f: JobSearch) -> list[Job]:
+        # Every order ends with the id. Hundreds of jobs share a date, and without a last
+        # word on ties, pages would repeat some jobs and leave out others.
+        order = _NEWEST_FIRST
+        if f.sort_by == "salary":
+            order = (Job.salary_max.desc().nullslast(), *_NEWEST_FIRST)
+        elif f.sort_by == "relevance" and (words := _words(f.q)):
+            in_title = sum(case((_contains(Job.title, word), 1), else_=0) for word in words)
+            order = (in_title.desc(), *_NEWEST_FIRST)
+        jobs = select(Job).where(Job.is_active, *_conditions(f).values()).options(defer(Job.embedding))
+        return list(self.db.scalars(jobs.order_by(*order).offset(f.offset).limit(f.limit)))
+
+    def count(self, f: JobFilters) -> int:
+        return self.db.scalar(select(func.count(Job.id)).where(Job.is_active, *_conditions(f).values())) or 0
+
+    def count_values(self, f: JobFilters) -> tuple[int, FacetCounts]:
+        """How many jobs pass the filters, and how many there are for each choice.
+
+        A choice is counted as if nothing were chosen in its own filter: with "Backend"
+        chosen, "Frontend" shows how many jobs it would add.
+        """
+        now = datetime.now(timezone.utc)
+        posted = case(*[(_POSTED >= now - timedelta(days=days), label) for label, days in _POSTED_WITHIN.items()])
+        counted = {
+            "work_model": Job.work_model, "job_type": Job.job_type, "roles": Job.role_category, "sources": Job.source,
+            "experience": func.coalesce(cast(Job.required_experience_years, String), "unknown"), "posted": posted,
+        }
+        conditions = _conditions(f)
+        own = {name: conditions.pop(name, true()) for name in counted}
+        # The costly conditions, like the words in the texts, are checked once for all counts.
+        jobs = select(
+            *[column.label(name) for name, column in counted.items()],
+            *[case((condition, 1), else_=0).label(f"{name}_fits") for name, condition in own.items()],
+        ).where(Job.is_active, *conditions.values()).cte("jobs_found")
+
+        def fits(all_but: str | None = None) -> list[ColumnElement[bool]]:
+            return [jobs.c[f"{name}_fits"] == 1 for name in counted if name != all_but]
+
+        parts = [select(literal("total"), literal(""), func.count()).select_from(jobs).where(*fits())]
+        parts += [
+            select(literal(name), cast(jobs.c[name], String), func.count())
+            .where(jobs.c[name].isnot(None), *fits(all_but=name)).group_by(jobs.c[name])
+            for name in counted
+        ]
+        numbers: dict[str, dict[str, int]] = {name: {} for name in ("total", *counted)}
+        for name, value, count in self.db.execute(union_all(*parts)):
+            numbers[name][value] = count
+
+        within, so_far = {}, 0
+        for label in _POSTED_WITHIN:  # "7 days" includes "24 hours"
+            so_far += numbers["posted"].get(label, 0)
+            within[label] = so_far
+        return numbers["total"][""], FacetCounts(
+            work_model=numbers["work_model"], job_types=numbers["job_type"], roles=numbers["roles"],
+            sources=numbers["sources"], experience=numbers["experience"], posted_within=within,
+        )
+
+    def count_by_source(self) -> dict[str, int]:
+        return self._count_by(Job.source)
+
+    def count_by_company(self) -> dict[str, int]:
+        return self._count_by(Job.company)
+
+    def _count_by(self, column) -> dict[str, int]:
+        rows = self.db.execute(select(column, func.count()).where(Job.is_active).group_by(column))
+        return dict(rows.tuples().all())
+
+    def count_by_place(self) -> dict[str, int]:
+        """Most jobs first."""
+        rows = self.db.execute(
+            select(JobPlace.place, func.count()).join(Job, Job.id == JobPlace.job_id).where(Job.is_active)
+            .group_by(JobPlace.place).order_by(func.count().desc(), JobPlace.place)
+        )
+        return dict(rows.tuples().all())
+
+    def count_skills(self) -> Counter[str]:
+        lists = self.db.scalars(select(Job.technical_skills).where(Job.is_active))
+        return Counter(skill for skills in lists for skill in skills or [])
+
+    def distinct(self, column) -> list[str]:
+        return list(self.db.scalars(select(column).where(Job.is_active, column != "").distinct().order_by(column)))
 
     def to_score(
-        self, f: JobFilters, max_years: int, embedding, since: datetime | None = None
+        self, f: JobFilters, max_years: float | None, embedding: list[float] | None, since: datetime | None = None
     ) -> list[JobToScore]:
-        """Every job that passes the filters and asks for at most ``max_years``.
+        """Every job that passes the filters and doesn't ask for more than ``max_years``.
 
         ``since`` leaves out jobs that were already there at that time.
         """
-        has_vector = embedding is not None and len(embedding) > 0
         on_postgres = self.db.bind.dialect.name == "postgresql"
-        columns = [Job.id, Job.technical_skills, Job.required_experience_years]
-        if has_vector:
-            # Exact distances for all of them. Sorting by distance here would bring in the
-            # vector index, which looks at 40 jobs and applies the filters afterwards.
+        columns = [Job.id, Job.technical_skills, Job.required_experience_years, _POSTED, Job.vector_key]
+        if embedding is None:
+            columns.append(literal(None))
+        else:
             columns.append(Job.embedding.cosine_distance(embedding) if on_postgres else Job.embedding)
-
-        stmt = self._apply(select(*columns), f).where(Job.required_experience_years <= max_years)
+        jobs = select(*columns).where(Job.is_active, *_conditions(f).values())
+        if max_years is not None:
+            jobs = jobs.where(or_(Job.required_experience_years <= max_years, Job.required_experience_years.is_(None)))
         if since is not None:
-            stmt = stmt.where(Job.scraped_at > since)
-        stmt = stmt.order_by(self._posted_col().desc(), Job.id).limit(MAX_SCORED)
+            jobs = jobs.where(Job.scraped_at > since)
 
-        def similarity(last) -> float | None:
-            if not has_vector or last is None:
+        def similarity(vector_key: str | None, last) -> float | None:
+            if last is None or not is_usable(vector_key):
                 return None
             return 1.0 - float(last) if on_postgres else cosine_similarity(embedding, last)
 
-        return [JobToScore(row[0], row[1] or [], row[2] or 0, similarity(row[-1])) for row in self.db.execute(stmt)]
-
-    # ── Facets (aggregated in SQL, not in Python) ────────────────────────────
-    def facets(self, f: JobFilters) -> FacetCounts:
-        def grouped(column) -> dict[str, int]:
-            stmt = self._apply(select(column, func.count()).group_by(column), f)
-            return {str(k): int(c) for k, c in self.db.execute(stmt).all() if k is not None}
-
-        exp_col = func.coalesce(Job.required_experience_years, 0)
-        bucket = case(
-            (exp_col <= 2, "0-2 years"),
-            (exp_col <= 5, "3-5 years"),
-            (exp_col <= 8, "6-8 years"),
-            else_="9+ years",
-        )
-        exp_stmt = self._apply(select(bucket.label("b"), func.count()).group_by("b"), f)
-        exp_ranges = {str(k): int(c) for k, c in self.db.execute(exp_stmt).all()}
-
-        # Single pass: one conditional SUM per bucket instead of 5 COUNT queries.
-        now = datetime.now(timezone.utc)
-        posted_at = self._posted_col()
-        buckets = (("24h", 1), ("3d", 3), ("7d", 7), ("14d", 14), ("30d", 30))
-        cols = [
-            func.sum(case((posted_at >= now - timedelta(days=d), 1), else_=0)).label(label)
-            for label, d in buckets
+        return [
+            JobToScore(job_id, skills or [], years, _in_utc(posted), similarity(vector_key, last))
+            for job_id, skills, years, posted, vector_key, last
+            in self.db.execute(jobs.order_by(*_NEWEST_FIRST).limit(MAX_SCORED))
         ]
-        row = self.db.execute(self._apply(select(*cols), f)).one()
-        posted = {label: int(getattr(row, label) or 0) for label, _ in buckets}
 
-        return FacetCounts(
-            work_model=grouped(Job.work_model),
-            experience_ranges=exp_ranges,
-            industries=grouped(Job.industry),
-            job_types=grouped(Job.job_type),
-            posted_within=posted,
-            sources=grouped(Job.source),
-            roles=grouped(Job.role_category),
-        )
 
-    # ── Distinct filter options (for UI dropdowns) ───────────────────────────
-    def filter_options(self) -> dict[str, list[str]]:
-        """Distinct, non-null values across active jobs — feeds the home dropdowns
-        so users pick only values that actually return results."""
-        def distinct(column, limit: int = 200) -> list[str]:
-            stmt = (
-                select(column)
-                .where(Job.is_active.is_(True), column.isnot(None), column != "")
-                .distinct()
-                .order_by(column)
-                .limit(limit)
-            )
-            return [str(v) for v in self.db.scalars(stmt) if v]
+def _in_utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)  # SQLite drops the time zone
 
-        # Offer countries first in the location list (so users can pick a whole
-        # country), followed by the specific cities present in the data.
-        return {
-            "locations": distinct(Job.location),
-            "countries": list(COUNTRY_OPTIONS),
-            "industries": distinct(Job.industry),
-            "titles": distinct(Job.title),
-            "companies": distinct(Job.company),
-            "sources": distinct(Job.source),
-            "work_models": distinct(Job.work_model),
-            "job_types": distinct(Job.job_type),
-            # Taxonomy buckets present in the data, in canonical display order.
-            "roles": taxonomy_order(distinct(Job.role_category)),
-        }
+
+# ── Filters ──────────────────────────────────────────────────────────────────
+
+def _conditions(f: JobFilters) -> dict[str, ColumnElement[bool]]:
+    """The filters that are set, each under its own name."""
+    found: dict[str, ColumnElement[bool]] = {}
+    if words := _words(f.q):
+        found["q"] = and_(*[_mentions(word) for word in words])
+    if f.location:
+        found["location"] = or_(*[_is_in(place) for place in f.location])
+    if f.work_model:
+        found["work_model"] = Job.work_model == f.work_model.lower()
+    if f.job_type:
+        found["job_type"] = Job.job_type == f.job_type.lower()
+    if f.roles:
+        found["roles"] = Job.role_category.in_(f.roles)
+    if f.sources:
+        found["sources"] = func.lower(Job.source).in_([source.lower() for source in f.sources])
+    if f.companies:
+        found["companies"] = func.lower(Job.company).in_([company.lower() for company in f.companies])
+    if f.experience_min or f.experience_max is not None:
+        years = Job.required_experience_years
+        in_range = years >= f.experience_min
+        if f.experience_max is not None:
+            in_range = and_(in_range, years <= f.experience_max)
+        found["experience"] = or_(in_range, years.is_(None)) if f.experience_unknown else in_range
+    if f.posted_within_days is not None:
+        found["posted"] = _POSTED >= datetime.now(timezone.utc) - timedelta(days=f.posted_within_days)
+    # A job without pay doesn't pass: nobody can tell whether it would.
+    if f.salary_min is not None:
+        found["salary_min"] = func.coalesce(Job.salary_max, Job.salary_min) >= f.salary_min
+    if f.salary_max is not None:
+        found["salary_max"] = func.coalesce(Job.salary_min, Job.salary_max) <= f.salary_max
+    return found
+
+
+def _is_in(place: str) -> ColumnElement[bool]:
+    if known := places_meant_by(place):
+        return Job.id.in_(select(JobPlace.job_id).where(JobPlace.place.in_(known)))
+    return Job.location.icontains(place, autoescape=True)
+
+
+# People write these with a space, a hyphen, or as one word.
+_SPLIT_WORDS = re.compile(r"\b(front|back|full)[ -]?(end|stack)\b")
+
+
+def _words(q: str | None) -> list[str]:
+    """What has to appear in a job, each as a pattern: "Full Stack APIs" → full[ -]?stack, api."""
+    words = _SPLIT_WORDS.sub(r"\1_\2", (q or "").lower()).split()
+    patterns = []
+    for word in words:
+        if re.search(r"\w", word):
+            word = re.sub(r"(?<=[a-z]{3})(?<!s)s$", "", word)  # "APIs" also finds "API" …
+            patterns.append(re.escape(word).replace("_", "[ -]?"))
+    return patterns
+
+
+def _contains(column, word: str) -> ColumnElement[bool]:
+    """As a whole word: "java" isn't in "JavaScript", nor "go" in "Google"."""
+    plural = "(s|es)?" if re.search(r"[a-z]{3}$", word) else ""  # … and "API" finds "APIs"
+    left = "(^|[^a-z0-9+#])" if re.match(r"[a-z0-9]", word) else ""
+    right = "([^a-z0-9+#]|$)" if re.search(r"[a-z0-9+#]$", word) else ""
+    return func.lower(column).regexp_match(f"{left}{word}{plural}{right}")
+
+
+def _mentions(word: str) -> ColumnElement[bool]:
+    text = Job.title + " " + Job.company + "\n" + Job.description
+    # "postgres" also finds the jobs that say "PostgreSQL".
+    skills = [cast(Job.technical_skills, Text).contains(f'"{skill}"', autoescape=True) for skill in extract_skills(word)]
+    return or_(_contains(text, word), *skills)

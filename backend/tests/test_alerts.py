@@ -20,7 +20,6 @@ from app.domains.subscriptions.models import AlertDelivery, Subscription
 from app.domains.subscriptions.repository import SubscriptionRepository
 from app.domains.subscriptions.service import SubscriptionService
 from app.services import webhook
-from app.services.embedding import embed_text
 from tests.mailserver import MailServer
 
 
@@ -258,7 +257,7 @@ def test_all_filters_and_the_minimum_score_apply(client, db, inbox, person, add_
         "q": "engineer", "location": ["Pune, India", "Goa"], "work_model": "remote", "roles": ["Backend"],
         "sources": ["Acme"], "experience_max": 3, "posted_within_days": 7, "job_type": "full-time",
     }
-    wish = {"resume_id": resume_id, "filters": filters, "min_score": 60}
+    wish = {"resume_id": resume_id, "filters": filters, "min_score": 70}
     created = client.post("/api/subscriptions", json=wish, headers=me).json()
     assert {name: created["filters"][name] for name in filters} == filters
     db.execute(update(Candidate).values(email_confirmed_at=datetime.now(timezone.utc)))
@@ -271,16 +270,14 @@ def test_all_filters_and_the_minimum_score_apply(client, db, inbox, person, add_
         {"source": "Other"}, {"required_experience_years": 4}, {"posted_date": old}, {"job_type": "contract"},
         {"technical_skills": ["COBOL", "Ada"]},
     ]):
-        add_jobs(1, **{**fits, "title": f"Backend Engineer {title}", **change})
+        add_jobs(1, text="python", **{**fits, "title": f"Backend Engineer {title}", **change})
     assert _run(db)["sent"] == 1
     assert _titles(inbox.received[-1]) == ["Backend Engineer 0"]
 
 
 def test_best_match_first(db, inbox, alert, add_jobs):
-    vector = embed_text("something else")
-    add_jobs(1, title="Backend Engineer 1", technical_skills=["COBOL"], embedding=vector)
-    add_jobs(1, title="Backend Engineer 2", technical_skills=["Python", "Django"], embedding=vector)
-    add_jobs(1, title="Backend Engineer 3", technical_skills=["Python", "COBOL"], embedding=vector)
+    for n, skills in ((1, ["COBOL"]), (2, ["Python", "Django"]), (3, ["Python", "COBOL"])):
+        add_jobs(1, title=f"Backend Engineer {n}", technical_skills=skills, text="something else")
     _run(db)
     assert _titles(inbox.received[0]) == ["Backend Engineer 2", "Backend Engineer 3", "Backend Engineer 1"]
 

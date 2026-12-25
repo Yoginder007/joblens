@@ -1,6 +1,7 @@
 """What holds for every endpoint: headers, size limits, errors, settings, logs."""
 import logging
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,7 @@ def test_large_requests_are_refused(client):
 def test_admin_endpoints_are_not_advertised(client):
     paths = client.get("/openapi.json").json()["paths"]
     assert "/api/jobs/search" in paths
-    assert not [p for p in paths if "ingest" in p or "maintenance" in p or "reembed" in p or "scraper" in p]
+    assert not [p for p in paths if "ingest" in p or "maintenance" in p or "scraper" in p or "totals" in p]
 
 
 def test_admin_key_with_odd_letters_is_just_wrong(client):
@@ -62,11 +63,16 @@ def test_database_password_may_contain_any_character():
     assert (url.password, url.host) == ("p@ss/w:rd%#", "postgres")
 
 
-def test_example_settings_are_complete():
-    example = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
-    named = set(re.findall(r"^#? ?([A-Z][A-Z0-9_]+)=", example, re.MULTILINE))
+def test_example_settings_are_complete_and_work(monkeypatch):
+    example = Path(__file__).parent.parent / ".env.example"
+    named = set(re.findall(r"^#? ?([A-Z][A-Z0-9_]+)=", example.read_text(encoding="utf-8"), re.MULTILINE))
     set_elsewhere = {"APP_NAME", "APP_VERSION", "RENDER", "RENDER_GIT_COMMIT", "RENDER_EXTERNAL_URL"}
     assert named == set(Settings.model_fields) - set_elsewhere
+
+    for name in named:
+        monkeypatch.delenv(name, raising=False)
+    copied = Settings(_env_file=example)
+    assert (copied.DB_NAME, copied.auto_refresh, copied.APIFY_MAX_USD) == ("job_matching_db", False, 1.0)
 
 
 def test_old_local_database_is_named_instead_of_failing_later(tmp_path, monkeypatch):
@@ -84,6 +90,9 @@ def test_addresses_of_outside_calls_are_not_logged():
     assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
 
 
-def test_startup_and_shutdown_run():
+def test_startup_and_shutdown_run(monkeypatch):
+    started = threading.Event()
+    monkeypatch.setattr("app.domains.ingestion.service.catch_up", started.set)
     with TestClient(app) as client:
         assert client.get("/api/health").json()["status"] == "healthy"
+        assert started.wait(5)

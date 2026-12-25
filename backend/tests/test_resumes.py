@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.core.config import get_settings
+from app.domains.matching import vectors
 from app.domains.resumes import service
 from app.domains.resumes.models import Resume
 from app.domains.subscriptions.models import Subscription
@@ -105,16 +106,29 @@ def test_unreadable_file_fails_with_a_reason_for_the_person(guest, upload, finis
     assert files_left() == []
 
 
-def test_unexpected_problem_fails_without_technical_details(guest, upload, finished, monkeypatch):
-    def broken(profile):
-        raise RuntimeError("secret internals")
+def _broken(*args):
+    raise RuntimeError("secret internals")
 
-    monkeypatch.setattr(service, "embed_resume", broken)
+
+def test_unexpected_problem_fails_without_technical_details(guest, upload, finished, monkeypatch):
+    monkeypatch.setattr(service, "parse_resume_text", _broken)
     me = guest()
     body = finished(me, upload(me).json()["id"])
     assert body["status"] == "failed"
     assert "secret" not in body["error"]
     assert files_left() == []
+
+
+def test_a_resume_is_ready_even_when_its_vector_has_to_wait(guest, upload, finished, monkeypatch, db):
+    """The skills alone still give good matches."""
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "embed_text", _broken)
+        me = guest()
+        assert finished(me, upload(me).json()["id"])["status"] == "ready"
+    assert db.scalar(select(Resume.vector_key)) is None
+    vectors.repair()  # runs after the next refresh or server start
+    db.expire_all()
+    assert db.scalar(select(Resume.vector_key))
 
 
 def test_nothing_is_left_behind_when_saving_fails(guest, upload, monkeypatch):

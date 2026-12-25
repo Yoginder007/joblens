@@ -1,217 +1,197 @@
-"""
-Turns the text of a résumé into a structured profile.
+"""Turns the text of a résumé into a profile: title, years, skills and fields of work.
 
-Two parsers behind one schema:
-  - "gemini": LLM structured extraction (Gemini Flash with a JSON response
-    schema) — understands any résumé layout, real skills/titles/dates.
-  - "regex": deterministic keyword/pattern parser — offline fallback used in
-    tests/CI and whenever the LLM call fails (parsing degrades gracefully;
-    unlike embeddings there is no cross-provider poisoning concern).
+RESUME_PARSER picks the reader:
+  - "gemini": a language model that understands any layout.
+  - "regex": simple rules, for tests and for when Gemini can't be reached.
 
-``parsed_data["parser"]`` records which one produced the result.
+What a résumé doesn't say stays empty and is never made up: the profile decides which
+jobs a person gets to see.
 """
 import json
 import logging
 import re
+from datetime import datetime, timezone
 
-from app.services.skills import categorize_skills, extract_skills
+from app.core.config import get_settings
+from app.services.gemini import gemini_call
+from app.services.job_text import clip
+from app.services.roles import OTHER, classify_role
+from app.services.skills import extract_skills, group_skills, normalize_skills
 
 logger = logging.getLogger(__name__)
 
-
-def _extract_experience_years(text: str) -> int:
-    text_lower = text.lower()
-    patterns = [
-        r"(\d+)\+?\s*(?:years?|yrs?)\s*(?:of\s+)?(?:experience|exp)",
-        r"experience\s*(?:of\s+)?(\d+)\+?\s*(?:years?|yrs?)",
-        r"(\d+)\+?\s*(?:years?|yrs?)\s*(?:in|of)\s*(?:software|development|engineering)",
-    ]
-    for pattern in patterns:
-        matches = re.findall(pattern, text_lower)
-        if matches:
-            return max(int(m) for m in matches)
-
-    # No explicit statement — estimate from employment date ranges. Overlapping
-    # ranges are MERGED before summing so two parallel roles ("2020–2023" at a
-    # job + "2021–2022" freelancing) don't double-count the same years.
-    from datetime import datetime, timezone
-
-    this_year = datetime.now(timezone.utc).year
-    year_ranges = re.findall(r"(20\d{2})\s*[-–—]\s*(20\d{2}|present|current|now)", text_lower)
-    intervals: list[tuple[int, int]] = []
-    for start, end in year_ranges:
-        end_year = this_year if end in ("present", "current", "now") else int(end)
-        if end_year >= int(start):
-            intervals.append((int(start), end_year))
-    if intervals:
-        intervals.sort()
-        merged: list[list[int]] = [list(intervals[0])]
-        for s, e in intervals[1:]:
-            if s <= merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], e)
-            else:
-                merged.append([s, e])
-        total = sum(e - s for s, e in merged)
-        if total > 0:
-            return min(total, 30)
-    # Nothing found → 0 (a fresher résumé must not get phantom years, which
-    # would loosen the eligibility hard filter).
-    return 0
+MAX_YEARS = 40
 
 
-def _extract_skills(text: str) -> list[dict]:
-    """Skills grouped into the parser's category shape, via the shared vocabulary."""
-    return categorize_skills(extract_skills(text, limit=40))
+def parse_resume_text(text: str) -> dict:
+    if get_settings().RESUME_PARSER == "gemini":
+        try:
+            return _read_with_gemini(text)
+        except Exception:  # noqa: BLE001 (a simple profile is better than none)
+            logger.exception("Gemini couldn't read a résumé, using the simple rules")
+    return _read_with_rules(text)
 
 
-def _extract_name(text: str) -> str:
-    lines = [l.strip() for l in text.strip().split("\n") if l.strip()]
-    if lines and re.match(r"^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}$", lines[0]):
-        return lines[0]
-    return "Extracted Name"
+# ── Gemini ───────────────────────────────────────────────────────────────────
 
+_MAX_LETTERS = 15_000  # several pages
 
-# ── LLM structured extraction (Gemini Flash) ────────────────────────────────
-
-_MAX_PARSE_CHARS = 15_000  # plenty for a résumé, bounded for the token budget
-
-# Gemini structured-output schema (OpenAPI subset). The response is forced to
-# this shape, so downstream consumers see the exact same dict the regex parser
-# produces.
-_PARSE_SCHEMA = {
-    "type": "OBJECT",
+_STRINGS = {"type": "array", "items": {"type": "string"}}
+_PROFILE_SCHEMA = {
+    "type": "object",
     "properties": {
-        "full_name": {"type": "STRING"},
-        "current_title": {"type": "STRING"},
-        "total_years_experience": {"type": "NUMBER"},
+        "current_title": {"type": ["string", "null"]},
+        "total_years_experience": {"type": ["number", "null"]},
         "technical_skills": {
-            "type": "ARRAY",
+            "type": "array",
             "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "category": {"type": "STRING"},
-                    "skills": {"type": "ARRAY", "items": {"type": "STRING"}},
-                },
+                "type": "object",
+                "properties": {"category": {"type": "string"}, "skills": _STRINGS},
                 "required": ["category", "skills"],
             },
         },
-        "domain_expertise": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "education": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "certifications": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "domain_expertise": _STRINGS,
+        "summary": {"type": ["string", "null"]},
     },
-    "required": ["current_title", "total_years_experience", "technical_skills"],
+    "required": ["current_title", "total_years_experience", "technical_skills", "domain_expertise", "summary"],
 }
 
-_PARSE_PROMPT = """You are an expert technical recruiter parsing a résumé.
-Extract the candidate's profile precisely from the résumé text below.
+_PROMPT = """You read résumés for a job search. Fill in the profile from the résumé below.
 
-Rules:
-- total_years_experience: total professional (non-internship) years; if not
-  stated explicitly, estimate from employment dates. Use 0 for freshers.
-- technical_skills: only technologies/tools actually mentioned, grouped into
-  short categories (e.g. Languages, Frameworks, Infrastructure, Data). Use
-  canonical names (e.g. "PostgreSQL" not "postgres").
-- domain_expertise: 2-5 short domain areas evident from the work history
-  (e.g. "Backend", "Distributed Systems", "Fintech").
-- education: one line per degree ("B.Tech Computer Science, IIT Delhi, 2021").
-- Leave anything not present in the résumé empty rather than guessing.
+- current_title: the latest job title, or the one the person is looking for. null if there is none.
+- total_years_experience: years of paid work, without internships and studies. If the résumé
+  doesn't state it, add up the employment dates without counting parallel jobs twice. 0 for
+  someone who hasn't worked yet, null if you can't tell.
+- technical_skills: only technologies and tools that the résumé names, in short groups such as
+  Languages, Frameworks, Data or Cloud, with their usual names ("PostgreSQL", not "postgres").
+- domain_expertise: 2 to 5 fields the person has worked in, such as "Payments" or "Distributed Systems".
+- summary: 2 or 3 sentences on what the person did in the last years: what they built, with what,
+  and at which level. No names of people or companies.
 
-RÉSUMÉ TEXT:
+Never guess: leave out whatever the résumé doesn't show.
+
+RÉSUMÉ:
 """
 
 
-def _parse_with_gemini(raw_text: str) -> dict:
-    from app.core.config import get_settings
-    from app.services.gemini import gemini_call
+def _read_with_gemini(text: str) -> dict:
+    answer = gemini_call(f"models/{get_settings().GEMINI_PARSE_MODEL}:generateContent", {
+        "contents": [{"role": "user", "parts": [{"text": _PROMPT + text[:_MAX_LETTERS]}]}],
+        "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": _PROFILE_SCHEMA},
+    })
+    parts = answer["candidates"][0]["content"]["parts"]
+    found = json.loads("".join(part.get("text", "") for part in parts if not part.get("thought")))
 
-    settings = get_settings()
-    payload = {
-        "contents": [{
-            "role": "user",
-            "parts": [{"text": _PARSE_PROMPT + raw_text[:_MAX_PARSE_CHARS]}],
-        }],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "responseSchema": _PARSE_SCHEMA,
-            "temperature": 0.1,
-        },
-    }
-    data = gemini_call(f"models/{settings.GEMINI_PARSE_MODEL}:generateContent", payload)
-    parsed = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
-    return _clean_llm_parse(parsed)
-
-
-def _clean_llm_parse(parsed: dict) -> dict:
-    """Defensive normalisation of the model output into the canonical schema."""
-    def str_list(value) -> list[str]:
-        return [str(v).strip() for v in (value or []) if str(v).strip()]
-
-    skills_out: list[dict] = []
-    seen: set[str] = set()
-    for cat in parsed.get("technical_skills") or []:
-        if not isinstance(cat, dict):
-            continue
-        names = [s for s in str_list(cat.get("skills")) if s.lower() not in seen]
-        seen.update(s.lower() for s in names)
+    # The schema forces the shape, not sensible values.
+    groups, seen = [], set()
+    for group in found.get("technical_skills") or []:
+        names = [name for name in normalize_skills(group.get("skills")) if name.lower() not in seen]
+        seen.update(name.lower() for name in names)
         if names:
-            skills_out.append({
-                "category": str(cat.get("category") or "Other").strip()[:40],
-                "skills": names[:30],
-            })
-    if not skills_out:
-        skills_out = [{"category": "General", "skills": ["Software Development"]}]
-
-    try:
-        years = max(0, min(50, int(round(float(parsed.get("total_years_experience") or 0)))))
-    except (TypeError, ValueError):
-        years = 0
-
+            groups.append({"category": clip(str(group.get("category") or "Other"), 40), "skills": names[:30]})
     return {
-        "full_name": str(parsed.get("full_name") or "").strip() or "Candidate",
-        "current_title": str(parsed.get("current_title") or "").strip() or "Software Engineer",
-        "total_years_experience": years,
-        "technical_skills": skills_out,
-        "domain_expertise": str_list(parsed.get("domain_expertise"))[:6],
-        "education": str_list(parsed.get("education"))[:6],
-        "certifications": str_list(parsed.get("certifications"))[:6],
-        "employment_history": [],
+        "current_title": clip(str(found.get("current_title") or "").strip(), 120) or None,
+        "total_years_experience": _sensible_years(found.get("total_years_experience")),
+        "technical_skills": groups[:12],
+        "domain_expertise": [clip(str(field).strip(), 60) for field in found.get("domain_expertise") or [] if field][:6],
+        "summary": clip(str(found.get("summary") or "").strip(), 800) or None,
         "parser": "gemini",
     }
 
 
-# ── Dispatcher ───────────────────────────────────────────────────────────────
-
-def parse_resume_text(raw_text: str) -> dict:
-    """Parse raw résumé text into a JSON-serialisable structured dict.
-
-    Uses the configured parser; any LLM failure falls back to the regex parser
-    so résumé uploads never break on provider issues.
-    """
-    from app.core.config import get_settings
-
-    logger.info("Parsing résumé text (%d chars)", len(raw_text))
-    if get_settings().RESUME_PARSER == "gemini":
-        try:
-            return _parse_with_gemini(raw_text)
-        except Exception:  # noqa: BLE001
-            logger.exception("LLM parse failed — falling back to regex parser")
-    return _parse_with_regex(raw_text)
+def _sensible_years(years) -> float | None:
+    if isinstance(years, bool) or not isinstance(years, (int, float)):
+        return None
+    return round(min(max(float(years), 0), MAX_YEARS), 1)
 
 
-def _parse_with_regex(raw_text: str) -> dict:
-    title_match = re.search(
-        r"(?:software|senior|junior|lead|principal|staff)?\s*"
-        r"(?:engineer|developer|architect|manager|analyst)",
-        raw_text.lower(),
-    )
+# ── Simple rules ─────────────────────────────────────────────────────────────
+
+def _read_with_rules(text: str) -> dict:
     return {
-        "full_name": _extract_name(raw_text),
-        "current_title": title_match.group(0).strip().title() if title_match else "Software Engineer",
-        "total_years_experience": _extract_experience_years(raw_text),
-        "technical_skills": _extract_skills(raw_text),
-        "domain_expertise": ["Backend", "APIs", "Cloud"],
-        "education": [],
-        "certifications": [],
-        "employment_history": [],
+        "current_title": _title(text),
+        "total_years_experience": _sensible_years(_years(text)),
+        "technical_skills": group_skills(extract_skills(text)),
+        "domain_expertise": [],
+        "summary": None,
         "parser": "regex",
     }
+
+
+_STUDIES = re.compile(
+    r"\b(?:education|academics?|b\.?\s?tech|b\.?\s?e|m\.?\s?tech|b\.?\s?sc|m\.?\s?sc|bca|mca|mba|ph\.?\s?d|bachelor\w*|master of|masters?"
+    r"|degree|diploma|university|college|school|institute|c?gpa|percentage|hsc|ssc|cbse|certificat\w+|course\w*)\b",
+    re.I,
+)
+_INTERNSHIP = re.compile(r"\b(?:intern|interns|internship|trainee)\b", re.I)
+
+
+def _title(text: str) -> str | None:
+    """The first short line at the top that is an engineering job title."""
+    for line in [line.strip() for line in text.splitlines() if line.strip()][:12]:
+        title = re.split(r"\s*(?:[|•·,]| - | [–—] | at | with )\s*", line)[0].strip(" .:-")
+        if len(title) <= 60 and not re.search(r"\d|@", title) and not _STUDIES.search(title) and classify_role(title) != OTHER:
+            return title
+    return None
+
+
+_STATED = re.compile(
+    r"(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)(?:\s*(?:and\s*)?(\d{1,2})\s*(?:months?|mos?))?\b[^.\n\d]{0,60}?\bexp"
+    r"|\bexp(?:erience)?\b\s*(?:of|:|-|–)*\s*(?:over\s*)?(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)",
+    re.I,
+)
+_MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+_DATE = rf"(?:({'|'.join(_MONTHS)})[a-z]*\.?,?\s*'?|(0?[1-9]|1[0-2])\s*[/.]\s*)?((?:19|20)\d{{2}}|(?<=')\d{{2}})"
+_PERIOD = re.compile(rf"\b{_DATE}\s*(?:-|–|—|to|till|until)+\s*(?:{_DATE}|(present|current|now|today|date|ongoing))\b", re.I)
+# Dates below these headings aren't jobs, until a heading about work follows.
+_WORK_HEADING = re.compile(r"\b(?:experience|employment|work history|career)\b", re.I)
+_OTHER_HEADING = re.compile(
+    r"\b(?:education|academics?|qualifications?|certificat\w+|courses?|projects?|awards?|achievements?|publications?|volunteer\w*)\b", re.I
+)
+
+
+def _years(text: str) -> float | None:
+    """Years of work: as stated, otherwise added up from the dates of the jobs."""
+    stated = [
+        float(years or other) + int(months or 0) / 12 for years, months, other in _STATED.findall(text)
+        if float(years or other) <= MAX_YEARS
+    ]
+    if stated:
+        return max(stated)
+
+    now = datetime.now(timezone.utc)
+    months: set[int] = set()  # every month in which the person had a job, so parallel jobs count once
+    about_work, previous, internships = True, "", False
+    for line in filter(None, map(str.strip, text.splitlines())):
+        if len(line) <= 45 and not re.search(r"\d", line) and (_WORK_HEADING.search(line) or _OTHER_HEADING.search(line)):
+            about_work = bool(_WORK_HEADING.search(line))
+        for period in _PERIOD.finditer(line) if about_work else ():
+            nearby = f"{previous}\n{line}"
+            if _INTERNSHIP.search(nearby):
+                internships = True
+            elif not _STUDIES.search(line):
+                months.update(_months_of(period, now))
+        previous = line
+    if months:
+        return len(months) / 12
+    return 0 if internships or re.search(r"\b(?:fresher|fresh graduate|recent graduate|final[- ]year)\b", text, re.I) else None
+
+
+def _months_of(period: re.Match, now: datetime) -> range:
+    """The months of "Jan 2020 – Mar 2023" or "2021 – Present", counted from year 0."""
+    word, number, year, end_word, end_number, end_year, still = period.groups()
+
+    def month(word: str | None, number: str | None) -> int | None:
+        return _MONTHS.index(word.lower()) if word else int(number) - 1 if number else None
+
+    def full(year: str) -> int:
+        return int(year) if len(year) == 4 else 2000 + int(year)
+
+    first = month(word, number)
+    if still:
+        # "2021 – Present" may have begun in any month: take the middle of the year.
+        begin, end = full(year) * 12 + (6 if first is None else first), now.year * 12 + now.month
+    else:
+        last = month(end_word, end_number)
+        begin, end = full(year) * 12 + (first or 0), full(end_year) * 12 + (0 if last is None else last + 1)
+    return range(begin, min(end, now.year * 12 + now.month))

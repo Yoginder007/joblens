@@ -5,6 +5,7 @@ On Postgres the schema belongs to Alembic (run ``alembic upgrade head`` before
 serving); only a local SQLite file gets its tables at start-up.
 """
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -35,6 +36,10 @@ async def lifespan(app: FastAPI):
 
         init_db()
         logger.info("SQLite schema ensured (local dev)")
+    if settings.CELERY_TASK_ALWAYS_EAGER:  # there is no worker, so this process does its work
+        from app.domains.ingestion.service import catch_up
+
+        threading.Thread(target=catch_up, name="catch-up", daemon=True).start()
     yield
     logger.info("Shutting down %s", settings.APP_NAME)
 

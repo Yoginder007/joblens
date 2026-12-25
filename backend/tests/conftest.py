@@ -39,10 +39,13 @@ Settings.model_config["env_file"] = None  # never read the real keys in backend/
 from app.core import ratelimit  # noqa: E402
 from app.core.database import Base, SessionLocal, get_engine, init_db  # noqa: E402
 from app.domains.candidates.models import Candidate  # noqa: E402
-from app.domains.jobs.models import Job  # noqa: E402
+from app.domains.health import service as health  # noqa: E402
+from app.domains.jobs.models import Job, JobPlace  # noqa: E402
+from app.domains.jobs.service import forget_options  # noqa: E402
 from app.domains.resumes.models import Resume  # noqa: E402
 from app.main import app as api  # noqa: E402
-from app.services.embedding import embed_text  # noqa: E402
+from app.services.embedding import RESUME, embed_text, vector_key  # noqa: E402
+from app.services.places import places_of  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -71,6 +74,8 @@ def db():
         for table in reversed(Base.metadata.sorted_tables):
             session.execute(table.delete())
         session.commit()
+        forget_options()
+        health._numbers = None
         yield session
 
 
@@ -81,8 +86,13 @@ def client(db):
 
 @pytest.fixture
 def add_jobs(db):
-    """Store open jobs; whatever isn't given gets a plain default."""
-    def add(count: int = 1, **values) -> list[Job]:
+    """Store open jobs; whatever isn't given gets a plain default.
+
+    ``text``: what their vectors are made from. Without it they have none.
+    """
+    def add(count: int = 1, text: str | None = None, **values) -> list[Job]:
+        if text:
+            values |= {"embedding": embed_text(text), "vector_key": vector_key(text)}
         jobs = [
             Job(**{
                 "title": f"Backend Engineer {n}", "company": "Acme", "description": "Build things.",
@@ -94,6 +104,10 @@ def add_jobs(db):
             for n in range(count)
         ]
         db.add_all(jobs)
+        db.flush()
+        db.add_all(
+            JobPlace(job_id=job.id, place=place) for job in jobs for place in places_of(job.location, job.work_model)
+        )
         db.commit()
         return jobs
     return add
@@ -106,7 +120,7 @@ def person(db, guest):
     resume = Resume(
         candidate_id=db.scalar(select(Candidate.id)), file_name="cv.pdf", file_path="", status="ready",
         parsed_data={"total_years_experience": 5, "technical_skills": [{"skills": ["Python", "Django"]}]},
-        embedding=embed_text("python"),
+        embedding=embed_text("python", RESUME), vector_key=vector_key("python"),
     )
     db.add(resume)
     db.commit()

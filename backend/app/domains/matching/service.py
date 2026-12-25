@@ -1,114 +1,133 @@
-"""
-How well a job fits a person: first the experience it asks for, then a score from
-text similarity and shared skills.
+"""How well a job fits a person.
 
-``calculate_match`` is plain Python without a database. ``MatchingService`` runs it
-on every job that passes the filters.
+``calculate_match`` is plain Python without a database. ``MatchingService`` runs it on
+every job that passes the filters.
 """
 import uuid
 from collections.abc import Collection
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Literal, NamedTuple
 
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.domains.jobs.filters import JobFilters
 from app.domains.jobs.models import Job
-from app.domains.jobs.repository import JobRepository
-from app.domains.matching.schemas import EligibleJobsResponse, EligibleJobSummary
+from app.domains.jobs.repository import JobRepository, JobToScore
+from app.domains.jobs.schemas import JobDetail
+from app.domains.matching import vectors
+from app.domains.matching.schemas import EligibleJob, EligibleJobsResponse, MatchedSkillDetail
 from app.domains.resumes.models import Resume
-from app.services.skills import display_name, normalize_skill, normalize_skills
+from app.services.embedding import is_usable
+from app.services.skills import normalize_skills
+
+MatchMode = Literal["semantic", "direct"]
+
+# In place of a percentage we can't know: a job that says little must not beat one that
+# is known to fit, nor drop below one that is known not to.
+UNKNOWN = 30.0
+# Many companies take somebody who is a year short, so those jobs stay in the list.
+YEARS_SHORT = 1
+_OLD = timedelta(days=90)
+
+
+class Person(NamedTuple):
+    skills: list[str]  # each once, in its one spelling
+    years: float | None  # None: the résumé doesn't say
+
+    @classmethod
+    def from_profile(cls, profile: dict | None) -> "Person":
+        profile = profile or {}
+        groups = profile.get("technical_skills") or []
+        return cls(
+            normalize_skills(skill for group in groups for skill in group.get("skills") or []),
+            profile.get("total_years_experience"),
+        )
 
 
 @dataclass
 class MatchResult:
-    match_score: float = 0.0
-    hard_filter_passed: bool = False
-    semantic_similarity: float = 0.0
-    skill_match_percentage: float = 0.0
-    matched_skills: list[dict] = field(default_factory=list)
-    reasoning: str = ""
-
-
-def resume_skills(profile: dict) -> set[str]:
-    """The skills of a résumé, each in one spelling ("JS" and "javascript" are the same)."""
-    skills: set[str] = set()
-    for group in profile.get("technical_skills") or []:
-        if isinstance(group, dict):
-            skills |= normalize_skills(group.get("skills", []))
-        elif isinstance(group, str):
-            skills.add(normalize_skill(group))
-    return skills
+    match_score: float
+    semantic_similarity: float | None  # how close the texts are in %, None when we can't tell
+    skill_match_percentage: float
+    matched_skills: list[MatchedSkillDetail]
+    reasoning: str
 
 
 def calculate_match(
-    skills: set[str],
-    years: int,
-    job_skills: list[str],
-    required_years: int,
-    similarity: float | None = None,
-    match_mode: str = "semantic",
+    person: Person, job: JobToScore, scale: tuple[float, float], match_mode: MatchMode = "semantic"
 ) -> MatchResult:
-    """Score one job for one person.
+    """Score one job from 0 to 100.
 
-    ``similarity`` is the cosine of the two vectors, None when one is missing.
-    ``match_mode``: "semantic" mixes similarity and shared skills, "direct" looks
-    at the skills only.
+    ``scale``: which similarities stand for 0 and 100 % (see vectors.py).
+    ``match_mode``: "semantic" looks at texts and skills, "direct" at the skills only.
     """
-    settings = get_settings()
-    result = MatchResult()
+    has = {skill.lower() for skill in person.skills}
+    wanted = normalize_skills(job.skills)
+    matched = [skill for skill in wanted if skill.lower() in has]
+    missing = [skill for skill in wanted if skill.lower() not in has]
+    # As if every job listed one more skill that we don't know about: 5 of 5 says more
+    # than 1 of 1.
+    skills = (100 * len(matched) + UNKNOWN) / (len(wanted) + 1)
 
-    if years < required_years:
-        result.reasoning = f"Insufficient experience: {years}y < required {required_years}y"
-        return result
-    result.hard_filter_passed = True
+    text = None
+    if job.similarity is not None:
+        unrelated, ideal = scale
+        text = min(max((job.similarity - unrelated) / (ideal - unrelated), 0), 1) * 100
 
-    result.semantic_similarity = 50.0 if similarity is None else max(0.0, (similarity + 1.0) / 2.0 * 100.0)
+    score = skills
+    if match_mode == "semantic":
+        settings = get_settings()
+        score = settings.SEMANTIC_WEIGHT * (UNKNOWN if text is None else text) + settings.SKILL_WEIGHT * skills
 
-    wanted = list(dict.fromkeys(normalize_skill(s) for s in job_skills))  # each once, in the job's order
-    matched = [s for s in wanted if s in skills]
-    missing = [s for s in wanted if s not in skills]
-    result.skill_match_percentage = len(matched) / len(wanted) * 100 if wanted else 100.0
-    result.matched_skills = [
-        {"skill": display_name(s), "found_in_resume": s in skills, "required": True} for s in matched + missing
-    ]
+    is_short = None not in (person.years, job.required_years) and person.years < job.required_years
+    is_old = datetime.now(timezone.utc) - job.posted > _OLD
+    if is_short:
+        score *= 0.9
+    elif person.years is None or job.required_years is None:
+        score *= 0.95
+    if is_old:
+        score *= 0.9
 
-    if match_mode == "direct":
-        # The job already passed the person's filters, so shared skills are a bonus.
-        result.match_score = 70.0 + 0.30 * result.skill_match_percentage if wanted else 85.0
-    elif not wanted:
-        result.match_score = result.semantic_similarity
+    return MatchResult(
+        match_score=round(score, 1),
+        semantic_similarity=None if text is None else round(text, 1),
+        skill_match_percentage=round(100 * len(matched) / len(wanted), 1) if wanted else 0.0,
+        matched_skills=[
+            MatchedSkillDetail(skill=skill, found_in_resume=skill in matched) for skill in matched + missing
+        ],
+        reasoning=_in_words(person, job, matched, missing, is_short, is_old),
+    )
+
+
+def _in_words(
+    person: Person, job: JobToScore, matched: list[str], missing: list[str], is_short: bool, is_old: bool
+) -> str:
+    count = len(matched) + len(missing)
+    if not count:
+        sentences = ["It names no skills that we know."]
+    elif not missing:
+        sentences = [f"You have {'the skill' if count == 1 else f'all {count} skills'} it names."]
+    elif not matched:
+        sentences = [f"Your résumé shows none of the {count} skills it names." if count > 1 else f"It asks for {missing[0]}."]
     else:
-        result.match_score = (
-            result.semantic_similarity * settings.SEMANTIC_WEIGHT
-            + result.skill_match_percentage * settings.SKILL_WEIGHT
-        )
-
-    if not wanted:
-        note = "no specific skills required"
-    elif matched and missing:
-        note = (
-            f"you have {len(matched)}/{len(wanted)} required skills ({_first_three(matched)}); "
-            f"missing {_first_three(missing)}"
-        )
-    elif matched:
-        note = f"you have all {len(matched)} required skills"
-    else:
-        note = f"none of the {len(wanted)} required skills found on your résumé"
-
-    if match_mode == "direct":
-        result.reasoning = f"{result.match_score:.0f}% — matches your filters; {note}."
-    else:
-        result.reasoning = (
-            f"{result.match_score:.0f}% overall — semantic relevance {result.semantic_similarity:.0f}%, "
-            f"skill match {result.skill_match_percentage:.0f}% ({note})."
-        )
-    return result
+        sentences = [f"You have {len(matched)} of the {count} skills it names. Missing: {_first(missing)}."]
+    if job.required_years is None:
+        sentences.append("It doesn't say how much experience it asks for.")
+    elif is_short:
+        sentences.append(f"It asks for {_years(job.required_years)}, you have {person.years:g}.")
+    if is_old:
+        sentences.append("It was posted over three months ago.")
+    return " ".join(sentences)
 
 
-def _first_three(skills: list[str]) -> str:
-    return ", ".join(display_name(s) for s in skills[:3]) + ("…" if len(skills) > 3 else "")
+def _first(skills: list[str], most: int = 4) -> str:
+    return ", ".join(skills[:most]) + (f" and {len(skills) - most} more" if len(skills) > most else "")
+
+
+def _years(years: float) -> str:
+    return "1 year" if years == 1 else f"{years:g} years"
 
 
 Ranking = list[tuple[uuid.UUID, MatchResult]]
@@ -124,7 +143,7 @@ class MatchingService:
         resume: Resume,
         filters: JobFilters,
         *,
-        match_mode: str = "semantic",
+        match_mode: MatchMode = "semantic",
         min_score: float = 0.0,
         since: datetime | None = None,
         leave_out: Collection[uuid.UUID] = (),
@@ -134,18 +153,20 @@ class MatchingService:
         All of them get their score before anything is cut off. The newest jobs, or
         the nearest by text, are often not the best ones.
         """
-        profile = resume.parsed_data or {}
-        years = profile.get("total_years_experience") or 0
-        skills = resume_skills(profile)
-        ranking: Ranking = []
-        for job in self.jobs.to_score(filters, years, resume.embedding, since):
-            if job.id in leave_out:
-                continue
-            result = calculate_match(skills, years, job.skills, job.required_years, job.similarity, match_mode)
-            if result.match_score >= min_score:
-                ranking.append((job.id, result))
-        ranking.sort(key=lambda match: match[1].match_score, reverse=True)
-        return ranking
+        person = Person.from_profile(resume.parsed_data)
+        scale = vectors.scale(self.db)
+        jobs = self.jobs.to_score(
+            filters, None if person.years is None else person.years + YEARS_SHORT,
+            resume.embedding if is_usable(resume.vector_key) else None, since,
+        )
+        ranking = [
+            (job.id, calculate_match(person, job, scale, match_mode)) for job in jobs if job.id not in leave_out
+        ]
+        # Equal scores stay in the order they came in: newest first.
+        return sorted(
+            (match for match in ranking if match[1].match_score >= min_score),
+            key=lambda match: match[1].match_score, reverse=True,
+        )
 
     def with_jobs(self, ranking: Ranking) -> list[tuple[Job, MatchResult]]:
         """Load the full jobs for (a part of) a ranking."""
@@ -153,26 +174,15 @@ class MatchingService:
         return [(jobs[job_id], result) for job_id, result in ranking if job_id in jobs]
 
     def eligible(
-        self, resume: Resume, filters: JobFilters, match_mode: str, limit: int, offset: int
+        self, resume: Resume, filters: JobFilters, match_mode: MatchMode, limit: int, offset: int
     ) -> EligibleJobsResponse:
         ranking = self.rank(resume, filters, match_mode=match_mode)
         return EligibleJobsResponse(
             resume_id=resume.id,
-            candidate_experience_years=(resume.parsed_data or {}).get("total_years_experience") or 0,
+            candidate_experience_years=Person.from_profile(resume.parsed_data).years,
             total_eligible=len(ranking),
             eligible_jobs=[
-                EligibleJobSummary(
-                    job_id=job.id, title=job.title, company=job.company, location=job.location,
-                    description=job.description, source=job.source,
-                    required_experience_years=job.required_experience_years or 0,
-                    technical_skills=job.technical_skills, job_url=job.job_url,
-                    match_score=result.match_score, reasoning=result.reasoning,
-                    semantic_similarity=result.semantic_similarity,
-                    skill_match_percentage=result.skill_match_percentage,
-                    matched_skills=result.matched_skills,
-                    work_model=job.work_model, industry=job.industry, job_type=job.job_type,
-                    role_category=job.role_category,
-                )
+                EligibleJob(job_id=job.id, **JobDetail.model_validate(job).model_dump(), **vars(result))
                 for job, result in self.with_jobs(ranking[offset:offset + limit])
             ],
         )

@@ -12,10 +12,10 @@ from starlette.datastructures import UploadFile
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.domains.resumes.models import Resume
 from app.domains.resumes.repository import ResumeRepository
-from app.services.embedding import embed_resume
+from app.services.embedding import RESUME, embed_text, resume_text, vector_key
 from app.services.parsing import parse_resume_text
 from app.services.pdf import UnreadablePdf, read_pdf
 
@@ -90,6 +90,15 @@ class ResumeService:
             self.db.commit()
         return resume
 
+    def correct_years(self, resume_id: uuid.UUID, candidate_id: uuid.UUID, years: float | None) -> Resume:
+        """The person knows better than our reader. The years decide which jobs they see."""
+        resume = self.get_owned(resume_id, candidate_id)
+        if resume.status != "ready":
+            raise ConflictError("This résumé hasn't been read yet.")
+        resume.parsed_data = {**(resume.parsed_data or {}), "total_years_experience": years}
+        self.db.commit()
+        return resume
+
     def delete(self, resume_id: uuid.UUID, candidate_id: uuid.UUID) -> None:
         """Delete a résumé and, with it, the alerts that use it."""
         resume = self.get_owned(resume_id, candidate_id)
@@ -118,7 +127,7 @@ def process(resume_id: uuid.UUID) -> None:
             save(status="processing")
             profile = parse_resume_text(read_pdf(path))
             save(status="embedding", parsed_data=profile)
-            save(status="ready", embedding=embed_resume(profile), error=None)
+            save(status="ready", error=None, **_vector(profile))
         except UnreadablePdf as exc:
             save(status="failed", error=str(exc))
         except Exception:  # noqa: BLE001
@@ -128,6 +137,16 @@ def process(resume_id: uuid.UUID) -> None:
         finally:
             _delete_file(path)
             save(file_path="")
+
+
+def _vector(profile: dict) -> dict:
+    """Without it the skills still give good matches, and vectors.py makes it up later."""
+    text = resume_text(profile)
+    try:
+        return {"embedding": embed_text(text, RESUME), "vector_key": vector_key(text)}
+    except Exception:  # noqa: BLE001
+        logger.exception("No vector for a résumé yet")
+        return {}
 
 
 def _age(moment: datetime) -> timedelta:

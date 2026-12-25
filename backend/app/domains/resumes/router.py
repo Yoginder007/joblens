@@ -15,7 +15,7 @@ from app.core.exceptions import ValidationError
 from app.core.ratelimit import status_limiter, stream_limiter, upload_limiter
 from app.domains.candidates.dependencies import CurrentCandidate
 from app.domains.resumes.models import Resume
-from app.domains.resumes.schemas import ResumeDetailResponse, ResumeUploadResponse
+from app.domains.resumes.schemas import ResumeCorrection, ResumeDetailResponse, ResumeUploadResponse
 from app.domains.resumes.service import FINAL_STATUSES, ResumeService
 
 router = APIRouter(prefix="/api/resumes", tags=["Resumes"])
@@ -60,6 +60,14 @@ def list_resumes(candidate: CurrentCandidate, db: Session = Depends(get_db)):
 @router.get("/{resume_id}", response_model=ResumeDetailResponse, dependencies=[Depends(status_limiter)])
 def get_resume(resume_id: uuid.UUID, candidate: CurrentCandidate, db: Session = Depends(get_db)):
     return ResumeService(db).get_owned(resume_id, candidate.id)
+
+
+@router.patch("/{resume_id}", response_model=ResumeDetailResponse, dependencies=[Depends(status_limiter)])
+def correct_resume(
+    resume_id: uuid.UUID, correction: ResumeCorrection, candidate: CurrentCandidate, db: Session = Depends(get_db)
+):
+    """Correct the years of experience that we read from a résumé."""
+    return ResumeService(db).correct_years(resume_id, candidate.id, correction.total_years_experience)
 
 
 @router.delete(
