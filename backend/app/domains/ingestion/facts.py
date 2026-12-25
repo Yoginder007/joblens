@@ -23,14 +23,29 @@ def read_facts(
         "required_experience_years": required_years(title, description),
         "work_model": model,
         "job_type": job_type(stated_type, title),
-        "summary": _summary(work),
+        "summary": _summary(description, work),
         "text_key": text_key(job_text(title, skills, description)),
     }
     return facts, places_of(location, model)
 
 
-def _summary(work: str) -> str:
+_REQUIREMENTS = re.compile(
+    r"[\W_]*(?:requirements|(?:basic |minimum |required |key )?qualifications|who you are|you have|must[- ]have"
+    r"|what we(?:['’]re| are) looking for)", re.I,
+)
+# Accenture's ads all start with the same words. Only the skill tells them apart.
+_SAME_WORDS = re.compile(r"^\W*project role\s*:.{2,80}?project role description\s*:\s*", re.I)
+_MUST_HAVE = re.compile(r"\bmust have skills\s*:\s*(?!\s|na\b)(.{2,80}?)\s*(?:\bgood to have\b|\bminimum\b|\n|$)", re.I)
+
+
+def _summary(description: str, work: str) -> str:
     """The first sentences about the work, without headings and bullet points."""
-    lines = [line.strip(" •*-–\t") for line in work.split("\n")]
+    before = description[: description.find(work)].strip()
+    if _REQUIREMENTS.match(work) and len(before) >= 150:  # then that part says what the job is
+        work = before
+    lines = [line.strip(" •*-–\t") for line in _SAME_WORDS.sub("", work).split("\n")]
     sentences = [line for line in lines if len(line) > 60 or re.search(r"[.!;]$", line)]
-    return clip(" ".join(sentences or lines).strip(), 280)
+    text = " ".join(sentences or lines).strip()
+    if skill := _MUST_HAVE.search(description):
+        text = f"Must have skills: {skill[1]}. {text}"
+    return clip(text, 280)
