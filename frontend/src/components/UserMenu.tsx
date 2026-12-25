@@ -27,11 +27,13 @@ export default function UserMenu({ account, onLogin, onSignup, onAlerts, onSignO
       </div>
     );
   }
+  const letters = initials(account.fullName || account.email);
   return (
     <Menu.Root>
-      <Menu.Trigger aria-label="Account menu"
+      {/* The name holds what can be seen, too: some people tell their computer what to press. */}
+      <Menu.Trigger aria-label={`${letters}, account menu`}
         className="flex size-9 items-center justify-center rounded-xl bg-primary text-[11px] font-bold text-primary-foreground">
-        {initials(account.fullName || account.email)}
+        {letters}
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner align="end" sideOffset={8} className="z-50 outline-none">

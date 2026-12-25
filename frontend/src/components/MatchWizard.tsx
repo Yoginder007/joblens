@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type Ref } from "react";
 import { useAddress } from "@/lib/address";
 import { pillsOf } from "@/lib/filters";
 import { initials } from "@/lib/ui";
@@ -23,6 +23,7 @@ const STEPS = [
 export default function MatchWizard({ match }: { match: MatchFlow }) {
   const { account, email, fullName, file, resume } = match;
   const box = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLOListElement>(null);
   const resumeName = file?.name ?? resume?.file_name;
   const missing = !account && !fullName.trim() ? "Add your name to continue."
     : !account && !/^\S+@\S+\.\S+$/.test(email.trim()) ? "Add a valid email address to continue."
@@ -35,7 +36,7 @@ export default function MatchWizard({ match }: { match: MatchFlow }) {
     // The pressed button is gone with its step: go on with the new one.
     requestAnimationFrame(() => {
       box.current?.focus({ preventScroll: true });
-      box.current?.scrollIntoView({ block: "nearest" });
+      rail.current?.scrollIntoView({ block: "nearest" }); // it stands right above
     });
   };
 
@@ -46,9 +47,9 @@ export default function MatchWizard({ match }: { match: MatchFlow }) {
           <Icon name="left" /> Back to my matches
         </Button>
       )}
-      <Rail current={step} last={missing ? 0 : 2} onGo={go} />
+      <Rail ref={rail} current={step} last={missing ? 0 : 2} onGo={go} />
       <div key={step} ref={box} tabIndex={-1} aria-label={`Step ${step + 1} of 3: ${STEPS[step].label}`} role="group"
-        className="scroll-mt-40 outline-none motion-safe:animate-enter">
+        className="outline-none motion-safe:animate-enter">
         {step === 0 && (
           <>
             {account ? <SignedInAs name={account.fullName} email={account.email} /> : <GuestFields match={match} />}
@@ -87,9 +88,16 @@ export default function MatchWizard({ match }: { match: MatchFlow }) {
   );
 }
 
-function Rail({ current, last, onGo }: { current: number; last: number; onGo: (step: number) => void }) {
+interface RailProps {
+  ref: Ref<HTMLOListElement>;
+  current: number;
+  last: number;
+  onGo: (step: number) => void;
+}
+
+function Rail({ ref, current, last, onGo }: RailProps) {
   return (
-    <ol className="mb-8 flex items-start justify-between gap-2">
+    <ol ref={ref} className="mb-8 flex scroll-mt-32 items-start justify-between gap-2">
       {STEPS.map(({ label, hint }, i) => (
         <li key={label} className="relative flex-1">
           {i > 0 && (
@@ -121,7 +129,7 @@ function SignedInAs({ name, email }: { name: string; email: string }) {
         <span className="block truncate text-sm font-semibold text-foreground">{name || "Signed in"}</span>
         <span className="block truncate">{email}</span>
       </p>
-      <span className="ml-auto rounded-md bg-secondary px-2 py-1 text-[11px] font-bold text-secondary-foreground">Signed in</span>
+      <span className="ml-auto shrink-0 rounded-md bg-secondary px-2 py-1 text-[11px] font-bold text-secondary-foreground">Signed in</span>
     </div>
   );
 }

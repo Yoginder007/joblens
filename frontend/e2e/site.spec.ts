@@ -28,6 +28,13 @@ async function holdScripts(page: Page): Promise<() => void> {
   return arrive;
 }
 
+/** axe finds nothing wrong. More than once, if need be: text that is still fading in has
+ * too little contrast. */
+const isReadable = (page: Page) => expect(async () => {
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, ...nodes.map((node) => node.html)])).toEqual([]);
+}).toPass({ timeout: 5_000 });
+
 const matches = (page: Page) => page.locator("main ol > li");
 const jobs = (page: Page) => page.locator("main ul > li h2");
 const dialog = (page: Page) => page.getByRole("dialog");
@@ -128,6 +135,21 @@ test.describe("Match", () => {
     await expect(page.getByLabel("Email")).toHaveValue("");
   });
 
+  test("on a phone, each step of the form starts at its top", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto("/match");
+    await page.getByLabel("Full name").fill("Asha Test");
+    await page.getByLabel("Email").fill("asha@example.com");
+    await page.getByLabel("Résumé (PDF)").setInputFiles(RESUME);
+    for (const name of ["Set preferences", "Review", "Back"]) {
+      await page.getByRole("button", { name }).last().click();
+      await expect.poll(() => page.evaluate(() => {
+        const [header, steps] = ["header", "main ol"].map((one) => document.querySelector(one)!.getBoundingClientRect());
+        return steps.top >= header.bottom && steps.bottom < innerHeight / 2;
+      })).toBe(true);
+    }
+  });
+
   test("a file that isn't a PDF is refused, and the form stays", async ({ page }) => {
     await page.goto("/match");
     await page.getByLabel("Full name").fill("Asha Test");
@@ -150,6 +172,7 @@ test("an account: sign up, alert, forgotten password, delete", async ({ page }) 
 
   // An alert starts once the address is confirmed.
   await findMatches(page);
+  await isReadable(page);
   await page.getByRole("button", { name: "Create alert" }).click();
   await expect(page.getByText(`we've sent a link to ${email}`)).toBeVisible();
   await page.goto(await linkFromMail(page, email, "confirm"));
@@ -295,11 +318,6 @@ for (const theme of ["light", "dark"]) {
   test(`everybody can read and use it (${theme})`, async ({ page }) => {
     test.slow();
     await page.addInitScript((name) => localStorage.setItem("theme", name), theme);
-    // More than once, if need be: text that is still fading in has too little contrast.
-    const check = () => expect(async () => {
-      const { violations } = await new AxeBuilder({ page }).analyze();
-      expect(violations.map(({ id, nodes }) => [id, ...nodes.map((node) => node.html)])).toEqual([]);
-    }).toPass({ timeout: 5_000 });
     // Nothing sticks out at the side, and no field is too low for its text.
     const fits = async (width: number) => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -315,14 +333,14 @@ for (const theme of ["light", "dark"]) {
       await expect(jobs(page).first()).toBeVisible();
       await page.getByRole("button", { name: "More filters" }).click();
       await expect(page.getByRole("button", { name: /^3–5 years/ })).toContainText("jobs"); // with its number
-      await check();
+      await isReadable(page);
       await fits(width);
       await page.getByRole("button", { name: "Log in" }).click();
       await expect(dialog(page)).toBeVisible();
-      await check();
+      await isReadable(page);
       await fits(width);
       await findMatches(page, { name: "Asha Test", email: `asha-${theme}-${width}@example.com` });
-      await check();
+      await isReadable(page);
       await fits(width);
       await page.evaluate(() => localStorage.removeItem("jobmatch.session"));
     }
