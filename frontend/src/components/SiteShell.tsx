@@ -1,21 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { changeAddress, filtersInAddress } from "@/lib/address";
 import { API_BASE } from "@/lib/config";
 import { useServer } from "@/lib/server";
 import { MatchContext, useMatchFlow, type DialogName } from "@/lib/useMatchFlow";
+import AuthModal from "./AuthModal";
+import DeleteData from "./DeleteData";
 import Logo from "./Logo";
+import MyAlerts from "./MyAlerts";
 import ThemeToggle from "./ThemeToggle";
 import UserMenu from "./UserMenu";
-
-// Downloaded when somebody opens them, so the first page stays small.
-const AuthModal = dynamic(() => import("./AuthModal"), { ssr: false });
-const DeleteData = dynamic(() => import("./DeleteData"), { ssr: false });
-const MyAlerts = dynamic(() => import("./MyAlerts"), { ssr: false });
 
 const TABS = [
   { href: "/", label: "Browse All" },

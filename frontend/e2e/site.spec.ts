@@ -178,6 +178,14 @@ test("a sleeping server: the page waits, and goes on by itself", async ({ page }
   await expect(page.getByText("of 12 jobs")).toBeVisible({ timeout: 15_000 });
 });
 
+test("the log-in box opens without the network", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByText("of 48 jobs")).toBeVisible();
+  await page.context().setOffline(true);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
 test("a slow answer, and one that fails", async ({ page }) => {
   let failing = true;
   let answer = () => {};
