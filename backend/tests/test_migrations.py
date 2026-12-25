@@ -147,6 +147,27 @@ def test_jobs_and_refreshes_move_over(engine, config):
         assert rows("SELECT filters FROM subscriptions") == [({"q": "go"},)]
 
 
+def test_texts_of_old_resumes_go_and_nothing_else(engine, config):
+    command.upgrade(config, "0008")
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO candidates (id, email, full_name) VALUES (gen_random_uuid(), 'a@example.com', 'A')"))
+        for name, uploaded in [("a.pdf", "2026-12-24 23:59+05:30"), ("b.pdf", "2026-12-25 00:00+05:30")]:
+            db.execute(text(
+                "INSERT INTO resumes (id, candidate_id, file_name, file_path, status, raw_text, parsed_data, embedding, created_at) "
+                """SELECT gen_random_uuid(), id, :name, '', 'ready', 'My address', '{"technical_skills": ["Go"]}', """
+                "array_fill(1, ARRAY[384])::vector, CAST(:uploaded AS timestamptz) FROM candidates"
+            ), dict(name=name, uploaded=uploaded))
+
+    def resumes(what: str) -> list:
+        with engine.connect() as db:
+            return db.execute(text(f"SELECT {what} FROM resumes r ORDER BY file_name")).scalars().all()
+
+    everything_else = resumes("to_jsonb(r) - 'raw_text'")
+    command.upgrade(config, "head")
+    assert resumes("raw_text") == [None, "My address"]  # the limit is midnight in India
+    assert resumes("to_jsonb(r) - 'raw_text'") == everything_else
+
+
 def test_every_step_can_be_undone_and_repeated(engine, config):
     command.upgrade(config, "head")
     command.downgrade(config, "base")
