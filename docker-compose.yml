@@ -1,81 +1,58 @@
-# =============================================================================
-# Docker Compose — Job Aggregator Full Stack
+# The full stack on one machine: API, background worker, timetable, Postgres, Redis.
 #
-# Services:
-#   api      — FastAPI served by uvicorn
-#   worker   — Celery worker processing background tasks
-#   postgres — pgvector-enabled PostgreSQL 16
-#   redis    — Message broker + result backend
-#
-# Usage:
-#   docker-compose up --build -d
-#   docker-compose logs -f api worker
-# =============================================================================
+#   docker compose up --build -d
+#   docker compose logs -f api worker
+
+x-app: &app
+  build: .
+  env_file: backend/.env
+  environment:
+    DB_HOST: postgres
+    REDIS_URL: redis://redis:6379/0
+  volumes:
+    - upload_data:/data/uploads
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
 
 services:
 
-  # ── FastAPI Application ──────────────────────────────────────────────────
+  # Brings the database up to date once; the others wait for it.
+  migrate:
+    <<: *app
+    command: alembic upgrade head
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # One process: request limits are counted in memory (core/ratelimit.py).
   api:
-    build: .
-    container_name: job-api
-    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
+    <<: *app
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
-    env_file: backend/.env
-    environment:
-      - DB_HOST=postgres
-      - REDIS_URL=redis://redis:6379/0
-    volumes:
-      - upload_data:/data/uploads
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
 
-  # ── Celery Worker ────────────────────────────────────────────────────────
   worker:
-    build: .
-    container_name: job-worker
+    <<: *app
     command: celery -A app.workers.celery_app:celery_app worker --loglevel=info --concurrency=2
-    env_file: backend/.env
-    environment:
-      - DB_HOST=postgres
-      - REDIS_URL=redis://redis:6379/0
-    volumes:
-      - upload_data:/data/uploads
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
 
-  # ── Celery Beat (scheduled alerts + maintenance) ─────────────────────────
+  # Starts the scheduled refresh, clean-up and alerts.
   beat:
-    build: .
-    container_name: job-beat
-    command: celery -A app.workers.celery_app:celery_app beat --loglevel=info
-    env_file: backend/.env
-    environment:
-      - DB_HOST=postgres
-      - REDIS_URL=redis://redis:6379/0
-    depends_on:
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
+    <<: *app
+    command: celery -A app.workers.celery_app:celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule
 
-  # ── PostgreSQL with pgvector ─────────────────────────────────────────────
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: job-postgres
     environment:
       POSTGRES_DB: job_matching_db
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"  # this computer only: the password is public
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -85,12 +62,10 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # ── Redis ────────────────────────────────────────────────────────────────
   redis:
     image: redis:7-alpine
-    container_name: job-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"  # this computer only: it has no password
     volumes:
       - redis_data:/data
     healthcheck:
@@ -102,8 +77,5 @@ services:
 
 volumes:
   pg_data:
-    driver: local
   redis_data:
-    driver: local
   upload_data:
-    driver: local

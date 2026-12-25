@@ -1,13 +1,13 @@
-__pycache__
-*.pyc
-*.pyo
-.git
-.gitignore
-.env
-*.md
-!README.md
-.vscode
-.idea
-*.egg-info
-dist
-build
+# Only the backend goes into the image. Everything else stays out, above all
+# keys, local databases and uploaded résumés.
+*
+!backend
+
+**/.env
+**/.env.*
+**/*.db
+**/*.db-*
+backend/uploads
+backend/tests
+**/__pycache__
+**/*.pyc

@@ -10,7 +10,7 @@ settings = get_settings()
 # installed or running. Production uses the real Redis broker/backend.
 _eager = settings.CELERY_TASK_ALWAYS_EAGER
 celery_app = Celery(
-    "jobmatch",
+    "joblens",
     broker="memory://" if _eager else settings.REDIS_URL,
     backend="cache+memory://" if _eager else settings.REDIS_URL,
     include=["app.workers.tasks"],
