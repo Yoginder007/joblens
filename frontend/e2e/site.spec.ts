@@ -71,6 +71,8 @@ test.describe("Browse", () => {
   test("a job opens beside the list, and from its link", async ({ page }) => {
     await page.goto("/?page=2");
     await expect(page.getByText("Showing 11–20 of 48 jobs")).toBeVisible();
+    // The start of its text tells jobs with the same title apart, on a wide screen too.
+    await expect(page.locator("main ul > li").getByText("Initech looks for a DevOps Engineer.")).toBeVisible();
     await jobs(page).nth(1).click();
     const details = page.locator("article");
     await expect(details.getByRole("heading", { level: 2 })).toHaveText("DevOps Engineer 12");

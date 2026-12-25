@@ -124,7 +124,8 @@ function JobItem({ job, open, onOpen }: { job: JobSummary; open: boolean; onOpen
           </p>
         </div>
       </div>
-      <p className="line-clamp-2 text-xs text-muted-foreground xl:hidden">{job.summary}</p>
+      {/* One line is enough beside the details: it tells ads with the same title apart. */}
+      {job.summary && <p className="line-clamp-2 text-xs text-muted-foreground xl:line-clamp-1">{job.summary}</p>}
       <JobFacts job={job} />
       <Skills names={job.technical_skills} most={5} />
       <div className="mt-auto flex items-center justify-between gap-3">
