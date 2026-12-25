@@ -59,7 +59,9 @@ export default function JobDetailBody({ job, onClose }: JobDetailBodyProps) {
         {job.job_type && (
           <span className="px-2.5 py-1 rounded-sm text-xs font-medium bg-muted text-muted-foreground uppercase tracking-wider">{job.job_type}</span>
         )}
-        <span className="px-2.5 py-1 rounded-sm text-xs font-medium bg-muted text-muted-foreground">{job.required_experience_years}+ yrs</span>
+        {job.required_experience_years != null && (
+          <span className="px-2.5 py-1 rounded-sm text-xs font-medium bg-muted text-muted-foreground">{job.required_experience_years}+ yrs</span>
+        )}
         {fresh && (
           <span className="px-2.5 py-1 rounded-sm text-xs font-medium bg-muted text-muted-foreground">{fresh}</span>
         )}

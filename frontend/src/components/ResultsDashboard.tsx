@@ -64,7 +64,7 @@ export default function ResultsDashboard({ data, filters = {} }: ResultsDashboar
         <motion.div variants={staggerItem} className="rounded-2xl glass p-5">
           <p className="text-[10px] text-muted-foreground uppercase tracking-[0.18em] font-semibold">Avg Score</p>
           <p className="text-3xl font-bold text-fg mt-1"><AnimatedNumber value={avgScore} decimals={1} suffix="%" /></p>
-          <p className="text-xs text-fg/30 mt-1">{data.candidate_experience_years}y experience matched</p>
+          <p className="text-xs text-fg/30 mt-1">{data.candidate_experience_years == null ? "for your résumé" : `${data.candidate_experience_years}y experience matched`}</p>
         </motion.div>
         <motion.div variants={staggerItem} className="rounded-2xl glass p-5">
           <p className="text-[10px] text-muted-foreground uppercase tracking-[0.18em] font-semibold">Most Missing Skills</p>

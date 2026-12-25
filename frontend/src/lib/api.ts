@@ -148,12 +148,12 @@ export interface EligibleJob {
   description: string | null;
   source: string | null;
   location: string | null;
-  required_experience_years: number;
+  required_experience_years: number | null;
   technical_skills: string[] | null;
   job_url: string | null;
   match_score: number;
   reasoning: string;
-  semantic_similarity: number;
+  semantic_similarity: number | null;
   skill_match_percentage: number;
   matched_skills: MatchedSkill[];
   work_model: string | null;
@@ -164,7 +164,7 @@ export interface EligibleJob {
 
 export interface EligibleJobsResponse {
   resume_id: string;
-  candidate_experience_years: number;
+  candidate_experience_years: number | null;
   total_eligible: number;
   eligible_jobs: EligibleJob[];
 }
@@ -197,7 +197,7 @@ export interface RecentJob {
   title: string;
   company: string;
   description: string;
-  required_experience_years: number;
+  required_experience_years: number | null;
   technical_skills: string[] | null;
   salary_min: number | null;
   salary_max: number | null;

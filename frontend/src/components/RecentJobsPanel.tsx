@@ -369,12 +369,14 @@ function JobBrowseCard({
             {job.location}
           </span>
         )}
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-muted text-xs text-muted-foreground font-medium">
-          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          {job.required_experience_years}+ yrs
-        </span>
+        {job.required_experience_years != null && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-muted text-xs text-muted-foreground font-medium">
+            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            {job.required_experience_years}+ yrs
+          </span>
+        )}
       </div>
 
       {job.technical_skills && job.technical_skills.length > 0 && (

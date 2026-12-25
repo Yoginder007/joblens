@@ -65,12 +65,14 @@ export default function JobCard({ job, rank }: JobCardProps) {
             {job.location}
           </span>
         )}
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-muted text-xs text-muted-foreground font-medium">
-          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          {job.required_experience_years}+ yrs
-        </span>
+        {job.required_experience_years != null && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-muted text-xs text-muted-foreground font-medium">
+            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            {job.required_experience_years}+ yrs
+          </span>
+        )}
       </div>
 
       {/* Description preview */}
@@ -155,7 +157,7 @@ export default function JobCard({ job, rank }: JobCardProps) {
               )}
               <div className="flex justify-between items-center text-xs">
                 <span className="text-muted-foreground">Semantic relevance</span>
-                <span className="text-foreground font-mono font-medium">{job.semantic_similarity.toFixed(1)}%</span>
+                <span className="text-foreground font-mono font-medium">{job.semantic_similarity == null ? "–" : `${job.semantic_similarity.toFixed(1)}%`}</span>
               </div>
               <div className="flex justify-between items-center text-xs">
                 <span className="text-muted-foreground">Skill match</span>
